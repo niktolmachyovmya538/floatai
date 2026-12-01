@@ -192,6 +192,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         var ox = 0
         var oy = 0
         var moved = false
+        var longDone = false
+        val longRun = Runnable {
+            if (!moved) {
+                longDone = true
+                closePanel()
+            }
+        }
         iv.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -201,11 +208,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     ox = charParams.x
                     oy = charParams.y
                     moved = false
+                    longDone = false
+                    ui.postDelayed(longRun, 700)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - sx
                     val dy = e.rawY - sy
-                    if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
+                    if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) {
+                        moved = true
+                        ui.removeCallbacks(longRun)
+                    }
                     if (moved) {
                         charParams.x = ox + dx.toInt()
                         charParams.y = oy + dy.toInt()
@@ -213,11 +225,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (moved) {
+                    ui.removeCallbacks(longRun)
+                    if (longDone) {
+                        // долгое нажатие уже убрало персонажа
+                    } else if (moved) {
                         lastX = charParams.x
                         lastY = charParams.y
                     } else {
                         poke()
+                        if (panel.parent != null) hideChat() else showChat()
                     }
                 }
             }
@@ -339,7 +355,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val close = tv("✕", 18f)
         close.setTextColor(Color.WHITE)
         close.setOnClickListener { closePanel() }
+        val hide = tv("▾", 18f)
+        hide.setTextColor(Color.WHITE)
+        hide.setOnClickListener { hideChat() }
         pill.addView(nm)
+        pill.addView(hide)
         pill.addView(close)
 
         log = LinearLayout(this)
@@ -389,36 +409,63 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         panel = p
     }
 
-    private fun openPanel() {
-        if (panel.parent != null || closing) return
-        try { wm.removeView(strip) } catch (e: Exception) {}
+    private fun popChat(delay: Long) {
         panel.animate().cancel()
         panel.alpha = 0f
-        animateIn()
-        startFloat()
         wm.addView(panel, panelParams())
-        wm.addView(avatar, charParams)
-        // чат всплывает из угла после появления персонажа
         panel.post {
             panel.pivotX = panel.width.toFloat()
             panel.pivotY = panel.height.toFloat()
             panel.scaleX = 0.8f
             panel.scaleY = 0.8f
             panel.translationY = dp(30).toFloat()
-            panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                .setInterpolator(OvershootInterpolator(1.4f)).setStartDelay(150).setDuration(380).start()
+            panel.animate().setInterpolator(OvershootInterpolator(1.4f))
+                .setStartDelay(delay).setDuration(380)
+                .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).start()
         }
         if (log.childCount == 0) addMsg("Привет! Чем могу помочь?", false)
+    }
+
+    // вытянули шторку: выходит персонаж и всплывает чат
+    private fun openPanel() {
+        if (avatar.parent != null || closing) return
+        try { wm.removeView(strip) } catch (e: Exception) {}
+        animateIn()
+        startFloat()
+        wm.addView(avatar, charParams)
+        popChat(150)
         speak("Привет!", false)
     }
 
+    // персонаж остаётся, чат снова открывается
+    private fun showChat() {
+        if (panel.parent != null || closing || avatar.parent == null) return
+        popChat(0)
+    }
+
+    // персонаж остаётся, чат сворачивается
+    private fun hideChat() {
+        if (panel.parent == null) return
+        tts?.stop()
+        panel.animate().setStartDelay(0).setInterpolator(LinearInterpolator())
+            .alpha(0f).setDuration(200).withEndAction {
+                if (panel.alpha == 0f) {
+                    try { wm.removeView(panel) } catch (e: Exception) {}
+                }
+            }.start()
+    }
+
+    // убрать всё: персонаж уезжает, остаётся шторка
     private fun closePanel() {
-        if (closing || panel.parent == null) return
+        if (closing || avatar.parent == null) return
         closing = true
         tts?.stop()
         floatAnim?.cancel()
         winAnim?.cancel()
-        panel.animate().setStartDelay(0).setInterpolator(LinearInterpolator()).alpha(0f).setDuration(250).start()
+        if (panel.parent != null) {
+            panel.animate().setStartDelay(0).setInterpolator(LinearInterpolator())
+                .alpha(0f).setDuration(250).start()
+        }
         val fx = charParams.x
         val tx = resources.displayMetrics.widthPixels
         val a = ValueAnimator.ofFloat(0f, 1f)
@@ -539,6 +586,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }.start()
     }
 
+    private fun errText(txt: String): String = try {
+        JSONObject(txt).getJSONObject("error").getString("message").take(140)
+    } catch (e: Exception) {
+        txt.take(140)
+    }
+
     private fun askGemini(key: String): String {
         val model = prefs.getString("gmodel", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         val contents = JSONArray()
@@ -555,23 +608,31 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             )
         )
         val body = JSONObject().put("systemInstruction", sys).put("contents", contents)
-        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-            .openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.setRequestProperty("content-type", "application/json")
-        c.setRequestProperty("x-goog-api-key", key)
-        c.connectTimeout = 15000
-        c.readTimeout = 60000
-        c.doOutput = true
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val ok = c.responseCode in 200..299
-        val txt = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (!ok) throw Exception(txt)
-        val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
-            .getJSONObject("content").getJSONArray("parts")
-        val sb = StringBuilder()
-        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
-        return sb.toString().ifBlank { "…" }
+        var last = ""
+        for (attempt in 0 until 3) {
+            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                .openConnection() as HttpURLConnection
+            c.requestMethod = "POST"
+            c.setRequestProperty("content-type", "application/json")
+            c.setRequestProperty("x-goog-api-key", key)
+            c.connectTimeout = 15000
+            c.readTimeout = 60000
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            val txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
+            if (code in 200..299) {
+                val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts")
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+                return sb.toString().ifBlank { "…" }
+            }
+            last = errText(txt)
+            if (code != 503 && code != 429) break
+            Thread.sleep(1500L * (attempt + 1))
+        }
+        throw Exception(last)
     }
 
     private fun ask(key: String): String {
@@ -591,7 +652,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         val ok = c.responseCode in 200..299
         val txt = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (!ok) throw Exception(txt)
+        if (!ok) throw Exception(errText(txt))
         val arr = JSONObject(txt).getJSONArray("content")
         val sb = StringBuilder()
         for (i in 0 until arr.length()) {
