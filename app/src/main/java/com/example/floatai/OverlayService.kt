@@ -24,6 +24,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -31,6 +32,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.BounceInterpolator
 import android.view.animation.Interpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.ImageView
@@ -81,6 +83,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    // миллиметры на экране (физический размер)
+    private fun mm(v: Int) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, v.toFloat(), resources.displayMetrics).toInt()
+
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -127,14 +133,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // ---------- полоса ----------
 
     private fun stripParams() = WindowManager.LayoutParams(
-        dp(22), dp(150),
+        mm(prefs.getInt("stw", 5)), mm(prefs.getInt("sth", 10)),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
         PixelFormat.TRANSLUCENT
     ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
 
     private fun buildStrip() {
-        val r = dp(10).toFloat()
+        val r = minOf(dp(10), mm(prefs.getInt("stw", 5))).toFloat()
         val v = View(this)
         v.background = GradientDrawable().apply {
             setColor(Color.argb(128, Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)))
@@ -160,10 +166,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         maxOf(dp(30), resources.displayMetrics.heightPixels - dp(330) - charH - dp(60))
 
     private fun buildChar() {
-        val pad = dp(24) // запас вокруг картинки, чтобы подпрыгивание и тряска не обрезались
-        val h = dp(200)
+        val h = mm(prefs.getInt("chsz", 25))
+        val pad = maxOf(dp(6), h / 5) // запас вокруг картинки, чтобы подпрыгивание и тряска не обрезались
         val ratio = avatarBmp.width.toFloat() / avatarBmp.height
-        val w = (h * ratio).toInt().coerceIn(dp(110), dp(300))
+        val w = (h * ratio).toInt().coerceIn(h / 2, h * 3)
         charW = w + 2 * pad
         charH = h + 2 * pad
 
@@ -278,7 +284,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun startFloat() {
         floatAnim?.cancel()
-        val a = ObjectAnimator.ofFloat(avatar, "translationY", 0f, -dp(6).toFloat())
+        val a = ObjectAnimator.ofFloat(avatar, "translationY", 0f, -maxOf(dp(2), charH / 25).toFloat())
         a.duration = 1200
         a.repeatCount = ValueAnimator.INFINITE
         a.repeatMode = ValueAnimator.REVERSE
@@ -387,11 +393,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (panel.parent != null || closing) return
         try { wm.removeView(strip) } catch (e: Exception) {}
         panel.animate().cancel()
-        panel.alpha = 1f
+        panel.alpha = 0f
         animateIn()
         startFloat()
         wm.addView(panel, panelParams())
         wm.addView(avatar, charParams)
+        // чат всплывает из угла после появления персонажа
+        panel.post {
+            panel.pivotX = panel.width.toFloat()
+            panel.pivotY = panel.height.toFloat()
+            panel.scaleX = 0.8f
+            panel.scaleY = 0.8f
+            panel.translationY = dp(30).toFloat()
+            panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setInterpolator(OvershootInterpolator(1.4f)).setStartDelay(150).setDuration(380).start()
+        }
         if (log.childCount == 0) addMsg("Привет! Чем могу помочь?", false)
         speak("Привет!", false)
     }
@@ -402,7 +418,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         tts?.stop()
         floatAnim?.cancel()
         winAnim?.cancel()
-        panel.animate().alpha(0f).setDuration(250).start()
+        panel.animate().setStartDelay(0).setInterpolator(LinearInterpolator()).alpha(0f).setDuration(250).start()
         val fx = charParams.x
         val tx = resources.displayMetrics.widthPixels
         val a = ValueAnimator.ofFloat(0f, 1f)
@@ -451,7 +467,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // ---------- голос ----------
 
     private fun speak(t: String, force: Boolean) {
-        if (ttsReady && (force || prefs.getBoolean("voice", false))) {
+        if (ttsReady && (force || prefs.getBoolean("voice", true))) {
+            val g = skin.gender
+            tts?.setPitch(if (g == "f") 1.35f else if (g == "m") 0.6f else 1.0f)
+            tts?.setSpeechRate(if (g == "m") 0.9f else 1.0f)
             tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "a")
         }
     }

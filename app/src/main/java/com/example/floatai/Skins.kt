@@ -10,22 +10,23 @@ import org.json.JSONArray
 import java.io.File
 
 // kind: "asset" (картинка внутри приложения), "piano" (рисуется кодом), "file" (добавлена пользователем)
-class Skin(val name: String, val kind: String, val ref: String)
+// gender: "f" женский голос, "m" мужской, "n" обычный
+class Skin(val name: String, val kind: String, val ref: String, val gender: String = "n")
 
 fun allSkins(ctx: Context): List<Skin> {
     val list = mutableListOf(
-        Skin("Качок", "asset", "skins/bodybuilder.png"),
-        Skin("Пауэр", "asset", "skins/power.png"),
-        Skin("Макима", "asset", "skins/makima.png"),
-        Skin("Маомао", "asset", "skins/maomao.png"),
-        Skin("Аля", "asset", "skins/alya.png"),
-        Skin("Пианино", "piano", "")
+        Skin("Качок", "asset", "skins/bodybuilder.png", "m"),
+        Skin("Пауэр", "asset", "skins/power.png", "f"),
+        Skin("Макима", "asset", "skins/makima.png", "f"),
+        Skin("Маомао", "asset", "skins/maomao.png", "f"),
+        Skin("Аля", "asset", "skins/alya.png", "f"),
+        Skin("Пианино", "piano", "", "n")
     )
     val raw = ctx.getSharedPreferences("s", Context.MODE_PRIVATE).getString("custom", "[]") ?: "[]"
     val arr = JSONArray(raw)
     for (i in 0 until arr.length()) {
         val o = arr.getJSONObject(i)
-        list.add(Skin(o.getString("name"), "file", o.getString("file")))
+        list.add(Skin(o.getString("name"), "file", o.getString("file"), o.optString("gender", "n")))
     }
     return list
 }

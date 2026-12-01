@@ -99,9 +99,15 @@ class MainActivity : Activity() {
 
         root.addView(Switch(this).apply {
             text = "Озвучивать все ответы"
-            isChecked = prefs.getBoolean("voice", false)
+            isChecked = prefs.getBoolean("voice", true)
             setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
         })
+
+        root.addView(label("Размеры"))
+        root.addView(slider("Размер персонажа", "chsz", 15, 60, 25))
+        root.addView(slider("Высота шторки", "sth", 6, 60, 10))
+        root.addView(slider("Ширина шторки", "stw", 3, 15, 5))
+        root.addView(TextView(this).apply { text = "Размеры применятся после кнопки «3. Включить помощника»"; textSize = 12f })
 
         root.addView(label("Запуск"))
         root.addView(btn("1. Разрешить поверх других приложений") {
@@ -131,6 +137,29 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
+    private fun slider(title: String, key: String, min: Int, max: Int, def: Int): LinearLayout {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val cur = prefs.getInt(key, def).coerceIn(min, max)
+        val t = TextView(this)
+        t.text = "$title: $cur мм"
+        val sb = SeekBar(this)
+        sb.max = max - min
+        sb.progress = cur - min
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                val v = p + min
+                t.text = "$title: $v мм"
+                prefs.edit().putInt(key, v).apply()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        box.addView(t)
+        box.addView(sb)
+        return box
+    }
+
     private fun pickImage() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
         i.addCategory(Intent.CATEGORY_OPENABLE)
@@ -148,25 +177,36 @@ class MainActivity : Activity() {
     private fun askName(uri: Uri) {
         val et = EditText(this)
         et.hint = "Имя персонажа"
+        val g = RadioGroup(this)
+        g.addView(RadioButton(this).apply { text = "Голос: женский"; id = 1 })
+        g.addView(RadioButton(this).apply { text = "Голос: мужской"; id = 2 })
+        g.addView(RadioButton(this).apply { text = "Голос: обычный"; id = 3 })
+        g.check(1)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), 0)
+        box.addView(et)
+        box.addView(g)
         AlertDialog.Builder(this)
             .setTitle("Название скина")
             .setMessage("Фон уберётся сам, если он зелёный или серо-белая «клетка» (или у PNG уже есть прозрачность).")
-            .setView(et)
+            .setView(box)
             .setPositiveButton("Добавить") { _, _ ->
-                saveSkin(et.text.toString().trim().ifBlank { "Мой скин" }, uri)
+                val gen = when (g.checkedRadioButtonId) { 2 -> "m"; 3 -> "n"; else -> "f" }
+                saveSkin(et.text.toString().trim().ifBlank { "Мой скин" }, uri, gen)
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
 
-    private fun saveSkin(name: String, uri: Uri) {
+    private fun saveSkin(name: String, uri: Uri, gender: String) {
         try {
             val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
             val cut = removeBackground(decodeSampled(bytes))
             val f = File(filesDir, "skin_${System.currentTimeMillis()}.png")
             f.outputStream().use { out -> cut.compress(Bitmap.CompressFormat.PNG, 100, out) }
             val arr = JSONArray(prefs.getString("custom", "[]"))
-            arr.put(JSONObject().put("name", name).put("file", f.absolutePath))
+            arr.put(JSONObject().put("name", name).put("file", f.absolutePath).put("gender", gender))
             prefs.edit().putString("custom", arr.toString()).apply()
             prefs.edit().putInt("skin", allSkins(this).size - 1).apply()
             recreate()
