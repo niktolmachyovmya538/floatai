@@ -1,0 +1,152 @@
+package com.example.floatai
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+class MainActivity : Activity() {
+    private lateinit var prefs: SharedPreferences
+    private lateinit var keyField: EditText
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun saveKey() {
+        prefs.edit().putString("key", keyField.text.toString().trim()).apply()
+    }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        prefs = getSharedPreferences("s", MODE_PRIVATE)
+        val p = dp(20)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(p, p * 2, p, p)
+        }
+
+        fun label(t: String) = TextView(this).apply {
+            text = t
+            textSize = 16f
+            setPadding(0, dp(16), 0, dp(6))
+        }
+
+        fun btn(t: String, f: () -> Unit) = Button(this).apply {
+            text = t
+            isAllCaps = false
+            setOnClickListener { f() }
+        }
+
+        root.addView(TextView(this).apply { text = "ИИ-помощник"; textSize = 26f })
+
+        root.addView(label("Ключ API Anthropic"))
+        keyField = EditText(this).apply {
+            setText(prefs.getString("key", ""))
+            hint = "sk-ant-..."
+            setSingleLine()
+        }
+        root.addView(keyField)
+
+        root.addView(label("Персонаж (скин)"))
+        val skins = allSkins(this)
+        val group = RadioGroup(this)
+        skins.forEachIndexed { i, s ->
+            group.addView(RadioButton(this).apply { text = s.name; id = i + 1 })
+        }
+        group.check(prefs.getInt("skin", 0).coerceIn(0, skins.size - 1) + 1)
+        group.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putInt("skin", checked - 1).apply()
+        }
+        root.addView(group)
+        root.addView(btn("+ Добавить своего персонажа (картинка)") { pickImage() })
+
+        root.addView(Switch(this).apply {
+            text = "Озвучивать все ответы"
+            isChecked = prefs.getBoolean("voice", false)
+            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
+        })
+
+        root.addView(label("Запуск"))
+        root.addView(btn("1. Разрешить поверх других приложений") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        })
+        root.addView(btn("2. Разрешить микрофон и уведомления") {
+            requestPermissions(
+                arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1
+            )
+        })
+        root.addView(btn("3. Включить помощника") {
+            saveKey()
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Сначала нажмите кнопку 1", Toast.LENGTH_LONG).show()
+            } else {
+                stopService(Intent(this, OverlayService::class.java))
+                startForegroundService(Intent(this, OverlayService::class.java))
+                Toast.makeText(this, "Готово! Тяните полосу у края экрана", Toast.LENGTH_LONG).show()
+            }
+        })
+        root.addView(btn("Выключить помощника") {
+            stopService(Intent(this, OverlayService::class.java))
+        })
+
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun pickImage() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "image/*"
+        startActivityForResult(i, 7)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        val uri = data?.data
+        if (req == 7 && res == RESULT_OK && uri != null) askName(uri)
+    }
+
+    private fun askName(uri: Uri) {
+        val et = EditText(this)
+        et.hint = "Имя персонажа"
+        AlertDialog.Builder(this)
+            .setTitle("Название скина")
+            .setMessage("Фон уберётся сам, если он зелёный или серо-белая «клетка» (или у PNG уже есть прозрачность).")
+            .setView(et)
+            .setPositiveButton("Добавить") { _, _ ->
+                saveSkin(et.text.toString().trim().ifBlank { "Мой скин" }, uri)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun saveSkin(name: String, uri: Uri) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            val cut = removeBackground(decodeSampled(bytes))
+            val f = File(filesDir, "skin_${System.currentTimeMillis()}.png")
+            f.outputStream().use { out -> cut.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            val arr = JSONArray(prefs.getString("custom", "[]"))
+            arr.put(JSONObject().put("name", name).put("file", f.absolutePath))
+            prefs.edit().putString("custom", arr.toString()).apply()
+            prefs.edit().putInt("skin", allSkins(this).size - 1).apply()
+            recreate()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Не удалось добавить картинку", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onPause() {
+        saveKey()
+        super.onPause()
+    }
+}

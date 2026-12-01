@@ -1,0 +1,547 @@
+package com.example.floatai
+
+import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.animation.BounceInterpolator
+import android.view.animation.Interpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+class OverlayService : Service(), TextToSpeech.OnInitListener {
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: SharedPreferences
+    private lateinit var skin: Skin
+    private lateinit var avatarBmp: Bitmap
+    private var skinIndex = 0
+    private var mainColor = 0
+
+    private lateinit var strip: View
+    private lateinit var panel: LinearLayout
+    private lateinit var log: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var input: EditText
+
+    // персонаж живёт в своём окне, поэтому его можно таскать по всему экрану
+    private lateinit var avatar: ImageView
+    private lateinit var charParams: WindowManager.LayoutParams
+    private var charW = 0
+    private var charH = 0
+    private var lastX: Int? = null
+    private var lastY: Int? = null
+    private var winAnim: ValueAnimator? = null
+    private var floatAnim: ObjectAnimator? = null
+    private var closing = false
+
+    private val ui = Handler(Looper.getMainLooper())
+    private val history = JSONArray()
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var recognizer: SpeechRecognizer? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        prefs = getSharedPreferences("s", MODE_PRIVATE)
+        val all = allSkins(this)
+        skinIndex = prefs.getInt("skin", 0).coerceIn(0, all.size - 1)
+        skin = all[skinIndex]
+        avatarBmp = loadSkinBitmap(this, skin)
+        mainColor = skinColor(avatarBmp)
+
+        val ch = NotificationChannel("f", "Помощник", NotificationManager.IMPORTANCE_LOW)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        val n = Notification.Builder(this, "f")
+            .setContentTitle("ИИ-помощник работает")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+        startForeground(1, n)
+
+        tts = TextToSpeech(this, this)
+        buildStrip()
+        buildPanel()
+        buildChar()
+        wm.addView(strip, stripParams())
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale("ru")
+            ttsReady = true
+        }
+    }
+
+    override fun onDestroy() {
+        floatAnim?.cancel()
+        winAnim?.cancel()
+        try { wm.removeView(strip) } catch (e: Exception) {}
+        try { wm.removeView(panel) } catch (e: Exception) {}
+        try { wm.removeView(avatar) } catch (e: Exception) {}
+        tts?.shutdown()
+        recognizer?.destroy()
+        super.onDestroy()
+    }
+
+    // ---------- полоса ----------
+
+    private fun stripParams() = WindowManager.LayoutParams(
+        dp(22), dp(150),
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        PixelFormat.TRANSLUCENT
+    ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+
+    private fun buildStrip() {
+        val r = dp(10).toFloat()
+        val v = View(this)
+        v.background = GradientDrawable().apply {
+            setColor(Color.argb(128, Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)))
+            cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+        }
+        var downX = 0f
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> downX = e.rawX
+                MotionEvent.ACTION_MOVE -> if (downX - e.rawX > dp(30)) openPanel()
+                MotionEvent.ACTION_UP -> if (Math.abs(downX - e.rawX) < dp(5)) openPanel()
+            }
+            true
+        }
+        strip = v
+    }
+
+    // ---------- персонаж (отдельное окно, без фона) ----------
+
+    private fun defaultX() = resources.displayMetrics.widthPixels - charW - dp(4)
+
+    private fun defaultY() =
+        maxOf(dp(30), resources.displayMetrics.heightPixels - dp(330) - charH - dp(60))
+
+    private fun buildChar() {
+        val pad = dp(24) // запас вокруг картинки, чтобы подпрыгивание и тряска не обрезались
+        val h = dp(200)
+        val ratio = avatarBmp.width.toFloat() / avatarBmp.height
+        val w = (h * ratio).toInt().coerceIn(dp(110), dp(300))
+        charW = w + 2 * pad
+        charH = h + 2 * pad
+
+        val iv = ImageView(this)
+        iv.setImageBitmap(avatarBmp)
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        iv.setPadding(pad, pad, pad, pad)
+
+        charParams = WindowManager.LayoutParams(
+            charW, charH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+        var sx = 0f
+        var sy = 0f
+        var ox = 0
+        var oy = 0
+        var moved = false
+        iv.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    winAnim?.cancel()
+                    sx = e.rawX
+                    sy = e.rawY
+                    ox = charParams.x
+                    oy = charParams.y
+                    moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - sx
+                    val dy = e.rawY - sy
+                    if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
+                    if (moved) {
+                        charParams.x = ox + dx.toInt()
+                        charParams.y = oy + dy.toInt()
+                        wm.updateViewLayout(iv, charParams)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        lastX = charParams.x
+                        lastY = charParams.y
+                    } else {
+                        poke()
+                    }
+                }
+            }
+            true
+        }
+        avatar = iv
+    }
+
+    private fun slide(fx: Int, fy: Int, tx: Int, ty: Int, interp: Interpolator, dur: Long) {
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.interpolator = interp
+        a.duration = dur
+        a.addUpdateListener {
+            val f = it.animatedValue as Float
+            charParams.x = (fx + (tx - fx) * f).toInt()
+            charParams.y = (fy + (ty - fy) * f).toInt()
+            if (avatar.parent != null) wm.updateViewLayout(avatar, charParams)
+        }
+        a.start()
+        winAnim = a
+    }
+
+    private fun animateIn() {
+        avatar.animate().cancel()
+        winAnim?.cancel()
+        avatar.alpha = 1f
+        avatar.scaleX = 1f
+        avatar.scaleY = 1f
+        avatar.rotation = 0f
+        avatar.rotationY = 0f
+        val tx = lastX ?: defaultX()
+        val ty = lastY ?: defaultY()
+        charParams.x = tx
+        charParams.y = ty
+        val sw = resources.displayMetrics.widthPixels
+        when (skinIndex % 5) {
+            0 -> { // вылетает справа
+                charParams.x = sw
+                slide(sw, ty, tx, ty, OvershootInterpolator(1.2f), 650)
+            }
+            1 -> { // выпрыгивает с увеличением
+                avatar.scaleX = 0f
+                avatar.scaleY = 0f
+                avatar.animate().scaleX(1f).scaleY(1f)
+                    .setInterpolator(OvershootInterpolator(2f)).setDuration(550).start()
+            }
+            2 -> { // влетает, крутясь
+                avatar.rotation = -360f
+                avatar.scaleX = 0f
+                avatar.scaleY = 0f
+                avatar.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(700).start()
+            }
+            3 -> { // падает сверху и отскакивает
+                charParams.y = -charH
+                slide(tx, -charH, tx, ty, BounceInterpolator(), 850)
+            }
+            else -> { // переворот
+                avatar.rotationY = 90f
+                avatar.alpha = 0f
+                avatar.animate().rotationY(0f).alpha(1f).setDuration(600).start()
+            }
+        }
+    }
+
+    private fun startFloat() {
+        floatAnim?.cancel()
+        val a = ObjectAnimator.ofFloat(avatar, "translationY", 0f, -dp(6).toFloat())
+        a.duration = 1200
+        a.repeatCount = ValueAnimator.INFINITE
+        a.repeatMode = ValueAnimator.REVERSE
+        a.start()
+        floatAnim = a
+    }
+
+    private fun poke() {
+        val a = ObjectAnimator.ofFloat(avatar, "rotation", 0f, 8f, -8f, 5f, -5f, 0f)
+        a.duration = 450
+        a.start()
+    }
+
+    private fun bounce() {
+        avatar.animate().scaleX(1.1f).scaleY(1.1f).setDuration(120).withEndAction {
+            avatar.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        }.start()
+    }
+
+    // ---------- прозрачный чат ----------
+
+    private fun panelParams() = WindowManager.LayoutParams(
+        (resources.displayMetrics.widthPixels * 0.9).toInt(), dp(330),
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.BOTTOM or Gravity.END
+        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+    }
+
+    private fun tv(t: String, size: Float) = TextView(this).apply {
+        text = t
+        textSize = size
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+    }
+
+    private fun buildPanel() {
+        val p = LinearLayout(this)
+        p.orientation = LinearLayout.VERTICAL // фона нет: панель полностью прозрачная
+
+        val pill = LinearLayout(this)
+        pill.orientation = LinearLayout.HORIZONTAL
+        pill.gravity = Gravity.CENTER_VERTICAL
+        pill.setPadding(dp(10), dp(2), dp(4), dp(2))
+        pill.background = GradientDrawable().apply {
+            setColor(Color.argb(150, 0, 0, 0))
+            cornerRadius = dp(20).toFloat()
+        }
+        val nm = tv(skin.name, 15f)
+        nm.setTextColor(Color.WHITE)
+        val close = tv("✕", 18f)
+        close.setTextColor(Color.WHITE)
+        close.setOnClickListener { closePanel() }
+        pill.addView(nm)
+        pill.addView(close)
+
+        log = LinearLayout(this)
+        log.orientation = LinearLayout.VERTICAL
+        log.setPadding(dp(6), dp(6), dp(6), dp(6))
+        scroll = ScrollView(this)
+        scroll.addView(log)
+
+        input = EditText(this)
+        input.hint = "Напишите вопрос…"
+        input.setTextColor(Color.WHITE)
+        input.setHintTextColor(Color.LTGRAY)
+        input.maxLines = 3
+        input.textSize = 15f
+        val mic = tv("🎤", 24f)
+        mic.setTextColor(Color.WHITE)
+        mic.setOnClickListener { listen() }
+        val sendBtn = tv("➤", 24f)
+        sendBtn.setTextColor(Color.WHITE)
+        sendBtn.setOnClickListener {
+            val q = input.text.toString().trim()
+            input.setText("")
+            send(q)
+        }
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(10), dp(2), dp(6), dp(2))
+        row.background = GradientDrawable().apply {
+            setColor(Color.argb(150, 0, 0, 0))
+            cornerRadius = dp(24).toFloat()
+        }
+        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(mic)
+        row.addView(sendBtn)
+
+        p.addView(
+            pill,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        p.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val rowLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        rowLp.setMargins(dp(4), dp(4), dp(4), dp(6))
+        p.addView(row, rowLp)
+        panel = p
+    }
+
+    private fun openPanel() {
+        if (panel.parent != null || closing) return
+        try { wm.removeView(strip) } catch (e: Exception) {}
+        panel.animate().cancel()
+        panel.alpha = 1f
+        animateIn()
+        startFloat()
+        wm.addView(panel, panelParams())
+        wm.addView(avatar, charParams)
+        if (log.childCount == 0) addMsg("Привет! Чем могу помочь?", false)
+        speak("Привет!", false)
+    }
+
+    private fun closePanel() {
+        if (closing || panel.parent == null) return
+        closing = true
+        tts?.stop()
+        floatAnim?.cancel()
+        winAnim?.cancel()
+        panel.animate().alpha(0f).setDuration(250).start()
+        val fx = charParams.x
+        val tx = resources.displayMetrics.widthPixels
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 300
+        a.addUpdateListener {
+            val f = it.animatedValue as Float
+            charParams.x = (fx + (tx - fx) * f).toInt()
+            if (avatar.parent != null) wm.updateViewLayout(avatar, charParams)
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                try { wm.removeView(panel) } catch (e: Exception) {}
+                try { wm.removeView(avatar) } catch (e: Exception) {}
+                avatar.translationY = 0f
+                wm.addView(strip, stripParams())
+                closing = false
+            }
+        })
+        a.start()
+    }
+
+    private fun addMsg(text: String, user: Boolean): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 15f
+        t.setPadding(dp(12), dp(8), dp(12), dp(8))
+        t.setTextColor(if (user) Color.WHITE else Color.BLACK)
+        t.background = GradientDrawable().apply {
+            if (user) {
+                setColor(Color.argb(215, Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)))
+            } else {
+                setColor(Color.argb(205, 255, 255, 255))
+            }
+            cornerRadius = dp(14).toFloat()
+        }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.gravity = if (user) Gravity.END else Gravity.START
+        lp.setMargins(0, dp(4), 0, dp(4))
+        log.addView(t, lp)
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        return t
+    }
+
+    // ---------- голос ----------
+
+    private fun speak(t: String, force: Boolean) {
+        if (ttsReady && (force || prefs.getBoolean("voice", false))) {
+            tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "a")
+        }
+    }
+
+    private fun listen() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            addMsg("Разрешите микрофон в приложении (кнопка 2).", false)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            addMsg("Распознавание речи недоступно на этом телефоне.", false)
+            return
+        }
+        val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { input.hint = "Слушаю…" }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                input.hint = "Напишите вопрос…"
+                addMsg("Не расслышал, попробуйте ещё раз.", false)
+            }
+            override fun onResults(results: Bundle?) {
+                input.hint = "Напишите вопрос…"
+                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (t != null) send(t, true)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        rec.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+        })
+    }
+
+    // ---------- запрос к Claude ----------
+
+    private fun send(q: String, byVoice: Boolean = false) {
+        if (q.isBlank()) return
+        val key = prefs.getString("key", "") ?: ""
+        addMsg(q, true)
+        if (key.isBlank()) {
+            addMsg("Сначала введите ключ API в приложении.", false)
+            return
+        }
+        history.put(JSONObject().put("role", "user").put("content", q))
+        val wait = addMsg("…", false)
+        Thread {
+            val reply = try { ask(key) } catch (e: Exception) { null }
+            ui.post {
+                if (reply == null) {
+                    history.remove(history.length() - 1)
+                    wait.text = "Не вышло получить ответ. Проверьте ключ API и интернет."
+                } else {
+                    history.put(JSONObject().put("role", "assistant").put("content", reply))
+                    wait.text = reply
+                    bounce()
+                    speak(reply, byVoice)
+                }
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }.start()
+    }
+
+    private fun ask(key: String): String {
+        val body = JSONObject()
+            .put("model", "claude-haiku-5-5")
+            .put("max_tokens", 1000)
+            .put("system", "Ты дружелюбный ИИ-помощник на экране телефона. Отвечай коротко, на языке пользователя.")
+            .put("messages", history)
+        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.setRequestProperty("content-type", "application/json")
+        c.setRequestProperty("x-api-key", key)
+        c.setRequestProperty("anthropic-version", "2023-06-01")
+        c.connectTimeout = 15000
+        c.readTimeout = 60000
+        c.doOutput = true
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val ok = c.responseCode in 200..299
+        val txt = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
+        if (!ok) throw Exception(txt)
+        val arr = JSONObject(txt).getJSONArray("content")
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val blk = arr.getJSONObject(i)
+            if (blk.optString("type") == "text") sb.append(blk.getString("text"))
+        }
+        return sb.toString().ifBlank { "…" }
+    }
+}
