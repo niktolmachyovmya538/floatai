@@ -67,6 +67,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var winAnim: ValueAnimator? = null
     private var floatAnim: ObjectAnimator? = null
     private var closing = false
+    private var lastErr = ""
 
     private val ui = Handler(Looper.getMainLooper())
     private val history = JSONArray()
@@ -493,7 +494,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun send(q: String, byVoice: Boolean = false) {
         if (q.isBlank()) return
-        val key = prefs.getString("key", "") ?: ""
+        val gem = prefs.getString("prov", "claude") == "gemini"
+        val key = prefs.getString(if (gem) "gkey" else "key", "") ?: ""
         addMsg(q, true)
         if (key.isBlank()) {
             addMsg("Сначала введите ключ API в приложении.", false)
@@ -502,11 +504,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         history.put(JSONObject().put("role", "user").put("content", q))
         val wait = addMsg("…", false)
         Thread {
-            val reply = try { ask(key) } catch (e: Exception) { null }
+            val reply = try { if (gem) askGemini(key) else ask(key) } catch (e: Exception) { lastErr = (e.message ?: "").take(160); null }
             ui.post {
                 if (reply == null) {
                     history.remove(history.length() - 1)
-                    wait.text = "Не вышло получить ответ. Проверьте ключ API и интернет."
+                    wait.text = "Не вышло получить ответ. Проверьте ключ, модель и интернет. $lastErr"
                 } else {
                     history.put(JSONObject().put("role", "assistant").put("content", reply))
                     wait.text = reply
@@ -516,6 +518,41 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
         }.start()
+    }
+
+    private fun askGemini(key: String): String {
+        val model = prefs.getString("gmodel", "gemini-3.8-flash") ?: "gemini-3.8-flash"
+        val contents = JSONArray()
+        for (i in 0 until history.length()) {
+            val m = history.getJSONObject(i)
+            val role = if (m.getString("role") == "assistant") "model" else "user"
+            val part = JSONObject().put("text", m.getString("content"))
+            contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(part)))
+        }
+        val sys = JSONObject().put(
+            "parts",
+            JSONArray().put(
+                JSONObject().put("text", "Ты дружелюбный ИИ-помощник на экране телефона. Отвечай коротко, на языке пользователя.")
+            )
+        )
+        val body = JSONObject().put("systemInstruction", sys).put("contents", contents)
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.setRequestProperty("content-type", "application/json")
+        c.setRequestProperty("x-goog-api-key", key)
+        c.connectTimeout = 15000
+        c.readTimeout = 60000
+        c.doOutput = true
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val ok = c.responseCode in 200..299
+        val txt = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
+        if (!ok) throw Exception(txt)
+        val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content").getJSONArray("parts")
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+        return sb.toString().ifBlank { "…" }
     }
 
     private fun ask(key: String): String {

@@ -16,11 +16,17 @@ import java.io.File
 class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var keyField: EditText
+    private lateinit var gKeyField: EditText
+    private lateinit var modelField: EditText
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun saveKey() {
-        prefs.edit().putString("key", keyField.text.toString().trim()).apply()
+        prefs.edit()
+            .putString("key", keyField.text.toString().trim())
+            .putString("gkey", gKeyField.text.toString().trim())
+            .putString("gmodel", modelField.text.toString().trim().ifBlank { "gemini-3.8-flash" })
+            .apply()
     }
 
     override fun onCreate(b: Bundle?) {
@@ -53,6 +59,30 @@ class MainActivity : Activity() {
             setSingleLine()
         }
         root.addView(keyField)
+
+        root.addView(label("Какой ИИ отвечает"))
+        val provGroup = RadioGroup(this)
+        provGroup.addView(RadioButton(this).apply { text = "Claude (ключ Anthropic)"; id = 101 })
+        provGroup.addView(RadioButton(this).apply { text = "Gemini (ключ Google AI Studio)"; id = 102 })
+        provGroup.check(if (prefs.getString("prov", "claude") == "gemini") 102 else 101)
+        provGroup.setOnCheckedChangeListener { _, c ->
+            prefs.edit().putString("prov", if (c == 102) "gemini" else "claude").apply()
+        }
+        root.addView(provGroup)
+
+        root.addView(label("Ключ Gemini (aistudio.google.com/apikey)"))
+        gKeyField = EditText(this).apply {
+            setText(prefs.getString("gkey", ""))
+            hint = "AIza..."
+            setSingleLine()
+        }
+        root.addView(gKeyField)
+        root.addView(label("Модель Gemini (при ошибке смените название)"))
+        modelField = EditText(this).apply {
+            setText(prefs.getString("gmodel", "gemini-3.8-flash"))
+            setSingleLine()
+        }
+        root.addView(modelField)
 
         root.addView(label("Персонаж (скин)"))
         val skins = allSkins(this)
