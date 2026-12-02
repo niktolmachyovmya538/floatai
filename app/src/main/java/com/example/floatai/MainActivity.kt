@@ -4,10 +4,24 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,8 +32,114 @@ class MainActivity : Activity() {
     private lateinit var keyField: EditText
     private lateinit var gKeyField: EditText
     private lateinit var modelField: EditText
+    private lateinit var chipC: TextView
+    private lateinit var chipG: TextView
+    private lateinit var claudeBox: LinearLayout
+    private lateinit var geminiBox: LinearLayout
+    private lateinit var headerAvatar: ImageView
+    private val thumbs = ArrayList<ImageView>()
+
+    private val purple = Color.parseColor("#6C4DF6")
+    private val pageBg = Color.parseColor("#F3F0FB")
+    private val ink = Color.parseColor("#1F1B2E")
+    private val muted = Color.parseColor("#6E6A80")
+    private val soft = Color.parseColor("#EFEAFF")
+    private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+    private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, r: Int, stroke: Int = 0, strokeColor: Int = 0): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        g.cornerRadius = dp(r).toFloat()
+        if (stroke > 0) g.setStroke(dp(stroke), strokeColor)
+        return g
+    }
+
+    private fun ring(on: Boolean): GradientDrawable {
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(soft)
+        g.setStroke(dp(if (on) 3 else 1), if (on) purple else Color.parseColor("#D9D3EE"))
+        return g
+    }
+
+    private fun lp(w: Int, h: Int, top: Int = 0): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(w, h)
+        p.setMargins(0, dp(top), 0, 0)
+        return p
+    }
+
+    private fun card(parent: LinearLayout, title: String): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.setPadding(dp(16), dp(14), dp(16), dp(16))
+        c.background = rounded(Color.WHITE, 20)
+        c.elevation = dp(2).toFloat()
+        val t = TextView(this)
+        t.text = title
+        t.textSize = 12f
+        t.setTextColor(muted)
+        t.typeface = Typeface.DEFAULT_BOLD
+        c.addView(t, lp(WRAP, WRAP))
+        parent.addView(c, lp(MATCH, WRAP, 14))
+        return c
+    }
+
+    private fun primary(text: String, f: () -> Unit): Button {
+        val b = Button(this)
+        b.text = text
+        b.isAllCaps = false
+        b.textSize = 15f
+        b.setTextColor(Color.WHITE)
+        b.background = rounded(purple, 14)
+        b.stateListAnimator = null
+        b.setOnClickListener { f() }
+        return b
+    }
+
+    private fun secondary(text: String, f: () -> Unit): Button {
+        val b = Button(this)
+        b.text = text
+        b.isAllCaps = false
+        b.textSize = 14f
+        b.setTextColor(purple)
+        b.background = rounded(Color.WHITE, 14, 2, purple)
+        b.stateListAnimator = null
+        b.setOnClickListener { f() }
+        return b
+    }
+
+    private fun field(hint: String, value: String): EditText {
+        val e = EditText(this)
+        e.setText(value)
+        e.hint = hint
+        e.textSize = 14f
+        e.setTextColor(ink)
+        e.setHintTextColor(Color.parseColor("#A5A1B5"))
+        e.setSingleLine()
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        e.background = rounded(pageBg, 12)
+        return e
+    }
+
+    private fun small(text: String, top: Int = 10): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 12f
+        t.setTextColor(muted)
+        t.setPadding(0, dp(top), 0, dp(4))
+        return t
+    }
+
+    private fun thumb(s: Skin): Bitmap {
+        val b = loadSkinBitmap(this, s)
+        val sc = 160f / maxOf(b.width, b.height)
+        return Bitmap.createScaledBitmap(
+            b, (b.width * sc).toInt().coerceAtLeast(1), (b.height * sc).toInt().coerceAtLeast(1), true
+        )
+    }
 
     private fun saveKey() {
         prefs.edit()
@@ -29,123 +149,79 @@ class MainActivity : Activity() {
             .apply()
     }
 
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        prefs = getSharedPreferences("s", MODE_PRIVATE)
-        val p = dp(20)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(p, p * 2, p, p)
-        }
+    private fun styleChip(t: TextView, on: Boolean) {
+        t.background = rounded(if (on) purple else soft, 12)
+        t.setTextColor(if (on) Color.WHITE else purple)
+    }
 
-        fun label(t: String) = TextView(this).apply {
-            text = t
-            textSize = 16f
-            setPadding(0, dp(16), 0, dp(6))
-        }
+    private fun applyProvider() {
+        val gem = prefs.getString("prov", "claude") == "gemini"
+        styleChip(chipC, !gem)
+        styleChip(chipG, gem)
+        claudeBox.visibility = if (gem) View.GONE else View.VISIBLE
+        geminiBox.visibility = if (gem) View.VISIBLE else View.GONE
+    }
 
-        fun btn(t: String, f: () -> Unit) = Button(this).apply {
-            text = t
-            isAllCaps = false
-            setOnClickListener { f() }
-        }
+    private fun chip(text: String): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 14f
+        t.gravity = Gravity.CENTER
+        t.typeface = Typeface.DEFAULT_BOLD
+        t.setPadding(0, dp(12), 0, dp(12))
+        return t
+    }
 
-        root.addView(TextView(this).apply { text = "ИИ-помощник"; textSize = 26f })
-
-        root.addView(label("Ключ API Anthropic"))
-        keyField = EditText(this).apply {
-            setText(prefs.getString("key", ""))
-            hint = "sk-ant-..."
-            setSingleLine()
-        }
-        root.addView(keyField)
-
-        root.addView(label("Какой ИИ отвечает"))
-        val provGroup = RadioGroup(this)
-        provGroup.addView(RadioButton(this).apply { text = "Claude (ключ Anthropic)"; id = 101 })
-        provGroup.addView(RadioButton(this).apply { text = "Gemini (ключ Google AI Studio)"; id = 102 })
-        provGroup.check(if (prefs.getString("prov", "claude") == "gemini") 102 else 101)
-        provGroup.setOnCheckedChangeListener { _, c ->
-            prefs.edit().putString("prov", if (c == 102) "gemini" else "claude").apply()
-        }
-        root.addView(provGroup)
-
-        root.addView(label("Ключ Gemini (aistudio.google.com/apikey)"))
-        gKeyField = EditText(this).apply {
-            setText(prefs.getString("gkey", ""))
-            hint = "AIza..."
-            setSingleLine()
-        }
-        root.addView(gKeyField)
-        root.addView(label("Модель Gemini (при ошибке смените название)"))
-        modelField = EditText(this).apply {
-            setText(prefs.getString("gmodel", "gemini-3.8-flash"))
-            setSingleLine()
-        }
-        root.addView(modelField)
-
-        root.addView(label("Персонаж (скин)"))
-        val skins = allSkins(this)
-        val group = RadioGroup(this)
+    private fun skinRow(skins: List<Skin>, sel: Int): HorizontalScrollView {
+        val sv = HorizontalScrollView(this)
+        sv.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
         skins.forEachIndexed { i, s ->
-            group.addView(RadioButton(this).apply { text = s.name; id = i + 1 })
-        }
-        group.check(prefs.getInt("skin", 0).coerceIn(0, skins.size - 1) + 1)
-        group.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putInt("skin", checked - 1).apply()
-        }
-        root.addView(group)
-        root.addView(btn("+ Добавить своего персонажа (картинка)") { pickImage() })
-
-        root.addView(Switch(this).apply {
-            text = "Озвучивать все ответы"
-            isChecked = prefs.getBoolean("voice", true)
-            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
-        })
-
-        root.addView(label("Размеры"))
-        root.addView(slider("Размер персонажа", "chsz", 15, 60, 25))
-        root.addView(slider("Высота шторки", "sth", 6, 60, 10))
-        root.addView(slider("Ширина шторки", "stw", 3, 15, 5))
-        root.addView(TextView(this).apply { text = "Размеры применятся после кнопки «3. Включить помощника»"; textSize = 12f })
-
-        root.addView(label("Запуск"))
-        root.addView(btn("1. Разрешить поверх других приложений") {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            )
-        })
-        root.addView(btn("2. Разрешить микрофон и уведомления") {
-            requestPermissions(
-                arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1
-            )
-        })
-        root.addView(btn("3. Включить помощника") {
-            saveKey()
-            if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Сначала нажмите кнопку 1", Toast.LENGTH_LONG).show()
-            } else {
-                stopService(Intent(this, OverlayService::class.java))
-                startForegroundService(Intent(this, OverlayService::class.java))
-                Toast.makeText(this, "Готово! Тяните полосу у края экрана", Toast.LENGTH_LONG).show()
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            item.setPadding(dp(4), dp(8), dp(4), dp(4))
+            val iv = ImageView(this)
+            iv.setImageBitmap(thumb(s))
+            iv.scaleType = ImageView.ScaleType.FIT_CENTER
+            iv.setPadding(dp(7), dp(7), dp(7), dp(7))
+            iv.background = ring(i == sel)
+            val name = TextView(this)
+            name.text = s.name
+            name.textSize = 11f
+            name.setTextColor(ink)
+            name.gravity = Gravity.CENTER
+            name.maxLines = 1
+            name.ellipsize = TextUtils.TruncateAt.END
+            item.addView(iv, LinearLayout.LayoutParams(dp(64), dp(64)))
+            val nlp = LinearLayout.LayoutParams(dp(72), WRAP)
+            nlp.topMargin = dp(4)
+            item.addView(name, nlp)
+            item.setOnClickListener {
+                prefs.edit().putInt("skin", i).apply()
+                for (j in thumbs.indices) thumbs[j].background = ring(j == i)
+                headerAvatar.setImageBitmap(thumb(s))
             }
-        })
-        root.addView(btn("Выключить помощника") {
-            stopService(Intent(this, OverlayService::class.java))
-        })
-
-        setContentView(ScrollView(this).apply { addView(root) })
+            thumbs.add(iv)
+            row.addView(item)
+        }
+        sv.addView(row)
+        return sv
     }
 
     private fun slider(title: String, key: String, min: Int, max: Int, def: Int): LinearLayout {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         val cur = prefs.getInt(key, def).coerceIn(min, max)
-        val t = TextView(this)
-        t.text = "$title: $cur мм"
+        val t = small("$title: $cur мм")
+        t.setTextColor(ink)
+        t.textSize = 13f
         val sb = SeekBar(this)
         sb.max = max - min
         sb.progress = cur - min
+        sb.progressTintList = ColorStateList.valueOf(purple)
+        sb.thumbTintList = ColorStateList.valueOf(purple)
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
                 val v = p + min
@@ -159,6 +235,164 @@ class MainActivity : Activity() {
         box.addView(sb)
         return box
     }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        prefs = getSharedPreferences("s", MODE_PRIVATE)
+        val skins = allSkins(this)
+        val sel = prefs.getInt("skin", 0).coerceIn(0, skins.size - 1)
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(16), dp(28), dp(16), dp(32))
+
+        // ----- шапка -----
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        headerAvatar = ImageView(this)
+        headerAvatar.setImageBitmap(thumb(skins[sel]))
+        headerAvatar.scaleType = ImageView.ScaleType.FIT_CENTER
+        headerAvatar.setPadding(dp(8), dp(8), dp(8), dp(8))
+        headerAvatar.background = ring(true)
+        head.addView(headerAvatar, LinearLayout.LayoutParams(dp(76), dp(76)))
+        val titles = LinearLayout(this)
+        titles.orientation = LinearLayout.VERTICAL
+        titles.setPadding(dp(14), 0, 0, 0)
+        val t1 = TextView(this)
+        t1.text = "ИИ-помощник"
+        t1.textSize = 24f
+        t1.setTextColor(ink)
+        t1.typeface = Typeface.DEFAULT_BOLD
+        val t2 = TextView(this)
+        t2.text = "Потяните шторку у края экрана, и выйдет персонаж"
+        t2.textSize = 13f
+        t2.setTextColor(muted)
+        titles.addView(t1)
+        titles.addView(t2)
+        head.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
+        root.addView(head, lp(MATCH, WRAP))
+
+        // ----- персонаж -----
+        val cPers = card(root, "ПЕРСОНАЖ")
+        cPers.addView(skinRow(skins, sel), lp(MATCH, WRAP, 4))
+        cPers.addView(secondary("+ Добавить своего персонажа") { pickImage() }, lp(MATCH, dp(48), 10))
+        cPers.addView(secondary("Иконка персонажа на рабочий стол") { pinIcon() }, lp(MATCH, dp(48), 8))
+
+        // ----- какой ИИ -----
+        val cAi = card(root, "КАКОЙ ИИ ОТВЕЧАЕТ")
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        chipC = chip("Claude")
+        chipG = chip("Gemini")
+        chipC.setOnClickListener { prefs.edit().putString("prov", "claude").apply(); applyProvider() }
+        chipG.setOnClickListener { prefs.edit().putString("prov", "gemini").apply(); applyProvider() }
+        val cl = LinearLayout.LayoutParams(0, WRAP, 1f)
+        cl.rightMargin = dp(6)
+        val gl = LinearLayout.LayoutParams(0, WRAP, 1f)
+        gl.leftMargin = dp(6)
+        chips.addView(chipC, cl)
+        chips.addView(chipG, gl)
+        cAi.addView(chips, lp(MATCH, WRAP, 10))
+
+        claudeBox = LinearLayout(this)
+        claudeBox.orientation = LinearLayout.VERTICAL
+        claudeBox.addView(small("Ключ API Anthropic (console.anthropic.com)"))
+        keyField = field("sk-ant-...", prefs.getString("key", "") ?: "")
+        claudeBox.addView(keyField)
+        cAi.addView(claudeBox)
+
+        geminiBox = LinearLayout(this)
+        geminiBox.orientation = LinearLayout.VERTICAL
+        geminiBox.addView(small("Ключ Gemini (aistudio.google.com/apikey)"))
+        gKeyField = field("AQ... или AIza...", prefs.getString("gkey", "") ?: "")
+        geminiBox.addView(gKeyField)
+        geminiBox.addView(small("Модель (при ошибке смените название)"))
+        modelField = field("gemini-flash-latest", prefs.getString("gmodel", "gemini-3.8-flash") ?: "")
+        geminiBox.addView(modelField)
+        cAi.addView(geminiBox)
+        applyProvider()
+
+        // ----- озвучка и размеры -----
+        val cSet = card(root, "ОЗВУЧКА И РАЗМЕРЫ")
+        val sw = Switch(this)
+        sw.text = "Озвучивать все ответы"
+        sw.setTextColor(ink)
+        sw.isChecked = prefs.getBoolean("voice", true)
+        sw.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
+        cSet.addView(sw, lp(MATCH, WRAP, 8))
+        cSet.addView(slider("Размер персонажа", "chsz", 15, 60, 25))
+        cSet.addView(slider("Высота шторки", "sth", 6, 60, 10))
+        cSet.addView(slider("Ширина шторки", "stw", 3, 15, 5))
+        cSet.addView(small("Применится после кнопки «Включить помощника»"))
+
+        // ----- запуск -----
+        val cRun = card(root, "ЗАПУСК")
+        cRun.addView(secondary("1. Разрешить поверх других приложений") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        }, lp(MATCH, dp(48), 10))
+        cRun.addView(secondary("2. Разрешить микрофон и уведомления") {
+            requestPermissions(
+                arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1
+            )
+        }, lp(MATCH, dp(48), 8))
+        cRun.addView(primary("3. Включить помощника") {
+            saveKey()
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Сначала нажмите кнопку 1", Toast.LENGTH_LONG).show()
+            } else {
+                stopService(Intent(this, OverlayService::class.java))
+                startForegroundService(Intent(this, OverlayService::class.java))
+                Toast.makeText(this, "Готово! Тяните шторку у края экрана", Toast.LENGTH_LONG).show()
+            }
+        }, lp(MATCH, dp(52), 8))
+        cRun.addView(secondary("Выключить помощника") {
+            stopService(Intent(this, OverlayService::class.java))
+        }, lp(MATCH, dp(48), 8))
+
+        val scroll = ScrollView(this)
+        scroll.setBackgroundColor(pageBg)
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+
+    // ----- иконка на рабочий стол -----
+
+    private fun iconBitmap(src: Bitmap): Bitmap {
+        val size = 192
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = soft
+        c.drawRoundRect(0f, 0f, size.toFloat(), size.toFloat(), 44f, 44f, p)
+        val sc = (size - 24f) / maxOf(src.width, src.height)
+        val w = src.width * sc
+        val h = src.height * sc
+        val dst = RectF((size - w) / 2, (size - h) / 2, (size + w) / 2, (size + h) / 2)
+        c.drawBitmap(src, null, dst, p)
+        return out
+    }
+
+    private fun pinIcon() {
+        val skins = allSkins(this)
+        val s = skins[prefs.getInt("skin", 0).coerceIn(0, skins.size - 1)]
+        val sm = getSystemService(ShortcutManager::class.java)
+        if (sm != null && sm.isRequestPinShortcutSupported) {
+            val intent = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+            val info = ShortcutInfo.Builder(this, "icon_" + System.currentTimeMillis())
+                .setShortLabel("ИИ-помощник")
+                .setIcon(Icon.createWithBitmap(iconBitmap(loadSkinBitmap(this, s))))
+                .setIntent(intent)
+                .build()
+            sm.requestPinShortcut(info, null)
+        } else {
+            Toast.makeText(this, "Лаунчер не поддерживает создание ярлыков", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ----- добавление своего персонажа -----
 
     private fun pickImage() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -202,7 +436,7 @@ class MainActivity : Activity() {
     private fun saveSkin(name: String, uri: Uri, gender: String) {
         try {
             val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            val cut = removeBackground(decodeSampled(bytes))
+            val cut = cropToContent(removeBackground(decodeSampled(bytes)))
             val f = File(filesDir, "skin_${System.currentTimeMillis()}.png")
             f.outputStream().use { out -> cut.compress(Bitmap.CompressFormat.PNG, 100, out) }
             val arr = JSONArray(prefs.getString("custom", "[]"))

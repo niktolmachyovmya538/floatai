@@ -35,7 +35,7 @@ fun loadSkinBitmap(ctx: Context, s: Skin): Bitmap {
     return try {
         when (s.kind) {
             "asset" -> decodeSampled(ctx.assets.open(s.ref).use { it.readBytes() })
-            "file" -> decodeSampled(File(s.ref).readBytes())
+            "file" -> cropToContent(removeBackground(decodeSampled(File(s.ref).readBytes())))
             else -> pianoBitmap()
         }
     } catch (e: Exception) {
@@ -149,40 +149,10 @@ fun removeBackground(src: Bitmap): Bitmap {
     for (x in 0 until w) { border[n++] = x; border[n++] = (h - 1) * w + x }
     for (y in 0 until h) { border[n++] = y * w; border[n++] = y * w + w - 1 }
 
-    // главный цвет фона = самый частый цвет по краю
-    val bins = HashMap<Int, Int>()
-    for (i in border) {
-        val k = binKey(px[i])
-        bins[k] = (bins[k] ?: 0) + 1
-    }
-    val top = bins.maxByOrNull { it.value }
-    var hasRef = false
-    var ref = 0
-    if (top != null && top.value * 100 / total >= 25) {
-        var sr = 0L
-        var sg = 0L
-        var sb = 0L
-        var cnt = 0
-        for (i in border) {
-            if (binKey(px[i]) == top.key) {
-                sr += Color.red(px[i])
-                sg += Color.green(px[i])
-                sb += Color.blue(px[i])
-                cnt++
-            }
-        }
-        ref = Color.rgb((sr / cnt).toInt(), (sg / cnt).toInt(), (sb / cnt).toInt())
-        hasRef = true
-    }
-    val useGreen = !hasRef || isGreenKey(ref, 1.2f)
-    val useGray = !hasRef || isLightGray(ref, 26, 150)
-    val greenBg = hasRef && isGreenKey(ref, 1.2f)
-
+    // фон = зелёный или серо-белая «клетка» (других фонов не трогаем)
     fun isBg(p: Int, loose: Boolean): Boolean {
-        val t = if (loose) 90 else 55
-        if (useGreen && isGreenKey(p, if (loose) 1.15f else 1.4f)) return true
-        if (useGray && isLightGray(p, if (loose) 26 else 16, if (loose) 150 else 175)) return true
-        return hasRef && colorDist(p, ref) < t
+        if (isGreenKey(p, if (loose) 1.15f else 1.4f)) return true
+        return isLightGray(p, if (loose) 26 else 16, if (loose) 150 else 175)
     }
 
     // заливка фона от краёв
@@ -209,7 +179,11 @@ fun removeBackground(src: Bitmap): Bitmap {
     var removed = 0
     for (v in bg) if (v) removed++
     // фон не найден или почти вся картинка «фон» — не трогаем
-    if (removed < w * h / 100 || removed > w * h * 9 / 10) return src
+    if (removed < w * h / 100 || removed > w * h * 995 / 1000) return src
+
+    var greenCnt = 0
+    for (i in px.indices) if (bg[i] && isGreenKey(px[i], 1.4f)) greenCnt++
+    val greenBg = greenCnt > removed / 2
 
     // срезаем кайму фона у края персонажа
     repeat(2) {
@@ -270,4 +244,33 @@ fun removeBackground(src: Bitmap): Bitmap {
         }
     }
     return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+// обрезает пустые прозрачные поля вокруг персонажа
+fun cropToContent(b: Bitmap): Bitmap {
+    val w = b.width
+    val h = b.height
+    val px = IntArray(w * h)
+    b.getPixels(px, 0, w, 0, 0, w, h)
+    var minX = w
+    var minY = h
+    var maxX = -1
+    var maxY = -1
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            if (Color.alpha(px[y * w + x]) > 8) {
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+    }
+    if (maxX < 0) return b
+    val x0 = maxOf(0, minX - 2)
+    val y0 = maxOf(0, minY - 2)
+    val x1 = minOf(w - 1, maxX + 2)
+    val y1 = minOf(h - 1, maxY + 2)
+    if (x1 - x0 + 1 >= w && y1 - y0 + 1 >= h) return b
+    return Bitmap.createBitmap(b, x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 }

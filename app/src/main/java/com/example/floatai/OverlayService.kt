@@ -393,8 +393,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             cornerRadius = dp(24).toFloat()
         }
         row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(mic)
-        row.addView(sendBtn)
+        mic.gravity = Gravity.CENTER
+        sendBtn.gravity = Gravity.CENTER
+        sendBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(mainColor)
+        }
+        row.addView(mic, LinearLayout.LayoutParams(dp(42), dp(42)))
+        row.addView(sendBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
 
         p.addView(
             pill,
