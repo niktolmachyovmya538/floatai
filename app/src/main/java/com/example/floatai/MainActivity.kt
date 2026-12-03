@@ -39,15 +39,48 @@ class MainActivity : Activity() {
     private lateinit var headerAvatar: ImageView
     private val thumbs = ArrayList<ImageView>()
 
-    private val purple = Color.parseColor("#6C4DF6")
-    private val pageBg = Color.parseColor("#F3F0FB")
-    private val ink = Color.parseColor("#1F1B2E")
-    private val muted = Color.parseColor("#6E6A80")
-    private val soft = Color.parseColor("#EFEAFF")
+    private var dark = false
+    private var purple = 0
+    private var pageBg = 0
+    private var cardBg = 0
+    private var fieldBg = 0
+    private var ink = 0
+    private var muted = 0
+    private var soft = 0
+    private var line = 0
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun tr(key: String) = Lang.t(this, key)
+
+    // тема меняется только здесь, в настройках приложения
+    private fun initTheme() {
+        dark = prefs.getString("theme", "light") == "dark"
+        purple = Color.parseColor(if (dark) "#8266FF" else "#6C4DF6")
+        pageBg = Color.parseColor(if (dark) "#14121C" else "#F3F0FB")
+        cardBg = Color.parseColor(if (dark) "#1F1B2E" else "#FFFFFF")
+        fieldBg = Color.parseColor(if (dark) "#2A2640" else "#F3F0FB")
+        ink = Color.parseColor(if (dark) "#F2EFFA" else "#1F1B2E")
+        muted = Color.parseColor(if (dark) "#A39FB8" else "#6E6A80")
+        soft = Color.parseColor(if (dark) "#2B2644" else "#EFEAFF")
+        line = Color.parseColor(if (dark) "#3A3552" else "#D9D3EE")
+    }
+
+    private fun setLang(code: String) {
+        if (code == Lang.code(this)) return
+        saveKey()
+        prefs.edit().putString("lang", code).apply()
+        recreate()
+    }
+
+    private fun setTheme(t: String) {
+        if ((t == "dark") == dark) return
+        saveKey()
+        prefs.edit().putString("theme", t).apply()
+        recreate()
+    }
 
     private fun rounded(color: Int, r: Int, stroke: Int = 0, strokeColor: Int = 0): GradientDrawable {
         val g = GradientDrawable()
@@ -61,7 +94,7 @@ class MainActivity : Activity() {
         val g = GradientDrawable()
         g.shape = GradientDrawable.OVAL
         g.setColor(soft)
-        g.setStroke(dp(if (on) 3 else 1), if (on) purple else Color.parseColor("#D9D3EE"))
+        g.setStroke(dp(if (on) 3 else 1), if (on) purple else line)
         return g
     }
 
@@ -75,7 +108,7 @@ class MainActivity : Activity() {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
         c.setPadding(dp(16), dp(14), dp(16), dp(16))
-        c.background = rounded(Color.WHITE, 20)
+        c.background = rounded(cardBg, 20)
         c.elevation = dp(2).toFloat()
         val t = TextView(this)
         t.text = title
@@ -105,7 +138,7 @@ class MainActivity : Activity() {
         b.isAllCaps = false
         b.textSize = 14f
         b.setTextColor(purple)
-        b.background = rounded(Color.WHITE, 14, 2, purple)
+        b.background = rounded(cardBg, 14, 2, purple)
         b.stateListAnimator = null
         b.setOnClickListener { f() }
         return b
@@ -120,7 +153,7 @@ class MainActivity : Activity() {
         e.setHintTextColor(Color.parseColor("#A5A1B5"))
         e.setSingleLine()
         e.setPadding(dp(14), dp(12), dp(14), dp(12))
-        e.background = rounded(pageBg, 12)
+        e.background = rounded(fieldBg, 12)
         return e
     }
 
@@ -214,7 +247,7 @@ class MainActivity : Activity() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         val cur = prefs.getInt(key, def).coerceIn(min, max)
-        val t = small("$title: $cur мм")
+        val t = small("$title: $cur ${tr("mm")}")
         t.setTextColor(ink)
         t.textSize = 13f
         val sb = SeekBar(this)
@@ -225,7 +258,7 @@ class MainActivity : Activity() {
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
                 val v = p + min
-                t.text = "$title: $v мм"
+                t.text = "$title: $v ${tr("mm")}"
                 prefs.edit().putInt(key, v).apply()
             }
             override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -239,6 +272,7 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         prefs = getSharedPreferences("s", MODE_PRIVATE)
+        initTheme()
         val skins = allSkins(this)
         val sel = prefs.getInt("skin", 0).coerceIn(0, skins.size - 1)
 
@@ -260,12 +294,12 @@ class MainActivity : Activity() {
         titles.orientation = LinearLayout.VERTICAL
         titles.setPadding(dp(14), 0, 0, 0)
         val t1 = TextView(this)
-        t1.text = "ИИ-помощник"
+        t1.text = tr("title")
         t1.textSize = 24f
         t1.setTextColor(ink)
         t1.typeface = Typeface.DEFAULT_BOLD
         val t2 = TextView(this)
-        t2.text = "Потяните шторку у края экрана, и выйдет персонаж"
+        t2.text = tr("subtitle")
         t2.textSize = 13f
         t2.setTextColor(muted)
         titles.addView(t1)
@@ -273,14 +307,52 @@ class MainActivity : Activity() {
         head.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(head, lp(MATCH, WRAP))
 
+        // ----- тема -----
+        val cTheme = card(root, tr("theme"))
+        val themeRow = LinearLayout(this)
+        themeRow.orientation = LinearLayout.HORIZONTAL
+        val chL = chip(tr("light"))
+        val chD = chip(tr("dark"))
+        styleChip(chL, !dark)
+        styleChip(chD, dark)
+        chL.setOnClickListener { setTheme("light") }
+        chD.setOnClickListener { setTheme("dark") }
+        val ll = LinearLayout.LayoutParams(0, WRAP, 1f)
+        ll.rightMargin = dp(6)
+        val dl = LinearLayout.LayoutParams(0, WRAP, 1f)
+        dl.leftMargin = dp(6)
+        themeRow.addView(chL, ll)
+        themeRow.addView(chD, dl)
+        cTheme.addView(themeRow, lp(MATCH, WRAP, 10))
+
+        // ----- язык -----
+        val cLang = card(root, tr("language"))
+        val langScroll = HorizontalScrollView(this)
+        langScroll.isHorizontalScrollBarEnabled = false
+        val langRow = LinearLayout(this)
+        langRow.orientation = LinearLayout.HORIZONTAL
+        val curLang = Lang.code(this)
+        for (i in Lang.codes.indices) {
+            val lc = chip(Lang.names[i])
+            lc.setPadding(dp(16), dp(10), dp(16), dp(10))
+            styleChip(lc, Lang.codes[i] == curLang)
+            val code = Lang.codes[i]
+            lc.setOnClickListener { setLang(code) }
+            val llp = LinearLayout.LayoutParams(WRAP, WRAP)
+            llp.rightMargin = dp(8)
+            langRow.addView(lc, llp)
+        }
+        langScroll.addView(langRow)
+        cLang.addView(langScroll, lp(MATCH, WRAP, 10))
+
         // ----- персонаж -----
-        val cPers = card(root, "ПЕРСОНАЖ")
+        val cPers = card(root, tr("character"))
         cPers.addView(skinRow(skins, sel), lp(MATCH, WRAP, 4))
-        cPers.addView(secondary("+ Добавить своего персонажа") { pickImage() }, lp(MATCH, dp(48), 10))
-        cPers.addView(secondary("Иконка персонажа на рабочий стол") { pinIcon() }, lp(MATCH, dp(48), 8))
+        cPers.addView(secondary(tr("add_char")) { pickImage() }, lp(MATCH, dp(48), 10))
+        cPers.addView(secondary(tr("pin_icon")) { pinIcon() }, lp(MATCH, dp(48), 8))
 
         // ----- какой ИИ -----
-        val cAi = card(root, "КАКОЙ ИИ ОТВЕЧАЕТ")
+        val cAi = card(root, tr("which_ai"))
         val chips = LinearLayout(this)
         chips.orientation = LinearLayout.HORIZONTAL
         chipC = chip("Claude")
@@ -297,58 +369,58 @@ class MainActivity : Activity() {
 
         claudeBox = LinearLayout(this)
         claudeBox.orientation = LinearLayout.VERTICAL
-        claudeBox.addView(small("Ключ API Anthropic (console.anthropic.com)"))
+        claudeBox.addView(small(tr("claude_key")))
         keyField = field("sk-ant-...", prefs.getString("key", "") ?: "")
         claudeBox.addView(keyField)
         cAi.addView(claudeBox)
 
         geminiBox = LinearLayout(this)
         geminiBox.orientation = LinearLayout.VERTICAL
-        geminiBox.addView(small("Ключ Gemini (aistudio.google.com/apikey)"))
+        geminiBox.addView(small(tr("gem_key")))
         gKeyField = field("AQ... или AIza...", prefs.getString("gkey", "") ?: "")
         geminiBox.addView(gKeyField)
-        geminiBox.addView(small("Модель (при ошибке смените название)"))
+        geminiBox.addView(small(tr("gem_model")))
         modelField = field("gemini-flash-latest", prefs.getString("gmodel", "gemini-3.8-flash") ?: "")
         geminiBox.addView(modelField)
         cAi.addView(geminiBox)
         applyProvider()
 
         // ----- озвучка и размеры -----
-        val cSet = card(root, "ОЗВУЧКА И РАЗМЕРЫ")
+        val cSet = card(root, tr("sec_set"))
         val sw = Switch(this)
-        sw.text = "Озвучивать все ответы"
+        sw.text = tr("voice_all")
         sw.setTextColor(ink)
         sw.isChecked = prefs.getBoolean("voice", true)
         sw.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
         cSet.addView(sw, lp(MATCH, WRAP, 8))
-        cSet.addView(slider("Размер персонажа", "chsz", 15, 60, 25))
-        cSet.addView(slider("Высота шторки", "sth", 6, 60, 10))
-        cSet.addView(slider("Ширина шторки", "stw", 3, 15, 5))
-        cSet.addView(small("Применится после кнопки «Включить помощника»"))
+        cSet.addView(slider(tr("size_char"), "chsz", 15, 60, 25))
+        cSet.addView(slider(tr("h_strip"), "sth", 6, 60, 10))
+        cSet.addView(slider(tr("w_strip"), "stw", 3, 15, 5))
+        cSet.addView(small(tr("apply_note")))
 
         // ----- запуск -----
-        val cRun = card(root, "ЗАПУСК")
-        cRun.addView(secondary("1. Разрешить поверх других приложений") {
+        val cRun = card(root, tr("run"))
+        cRun.addView(secondary(tr("b1")) {
             startActivity(
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             )
         }, lp(MATCH, dp(48), 10))
-        cRun.addView(secondary("2. Разрешить микрофон и уведомления") {
+        cRun.addView(secondary(tr("b2")) {
             requestPermissions(
                 arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1
             )
         }, lp(MATCH, dp(48), 8))
-        cRun.addView(primary("3. Включить помощника") {
+        cRun.addView(primary(tr("b3")) {
             saveKey()
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Сначала нажмите кнопку 1", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, tr("toast_b1"), Toast.LENGTH_LONG).show()
             } else {
                 stopService(Intent(this, OverlayService::class.java))
                 startForegroundService(Intent(this, OverlayService::class.java))
-                Toast.makeText(this, "Готово! Тяните шторку у края экрана", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, tr("toast_ready"), Toast.LENGTH_LONG).show()
             }
         }, lp(MATCH, dp(52), 8))
-        cRun.addView(secondary("Выключить помощника") {
+        cRun.addView(secondary(tr("b_off")) {
             stopService(Intent(this, OverlayService::class.java))
         }, lp(MATCH, dp(48), 8))
 
@@ -356,6 +428,11 @@ class MainActivity : Activity() {
         scroll.setBackgroundColor(pageBg)
         scroll.addView(root)
         setContentView(scroll)
+        window.statusBarColor = pageBg
+        window.navigationBarColor = pageBg
+        window.decorView.setBackgroundColor(pageBg)
+        window.decorView.systemUiVisibility =
+            if (dark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
     }
 
     // ----- иконка на рабочий стол -----
@@ -365,7 +442,7 @@ class MainActivity : Activity() {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.color = soft
+        p.color = Color.parseColor("#EFEAFF")
         c.drawRoundRect(0f, 0f, size.toFloat(), size.toFloat(), 44f, 44f, p)
         val sc = (size - 24f) / maxOf(src.width, src.height)
         val w = src.width * sc
@@ -382,13 +459,13 @@ class MainActivity : Activity() {
         if (sm != null && sm.isRequestPinShortcutSupported) {
             val intent = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
             val info = ShortcutInfo.Builder(this, "icon_" + System.currentTimeMillis())
-                .setShortLabel("ИИ-помощник")
+                .setShortLabel(tr("title"))
                 .setIcon(Icon.createWithBitmap(iconBitmap(loadSkinBitmap(this, s))))
                 .setIntent(intent)
                 .build()
             sm.requestPinShortcut(info, null)
         } else {
-            Toast.makeText(this, "Лаунчер не поддерживает создание ярлыков", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, tr("no_shortcut"), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -410,11 +487,11 @@ class MainActivity : Activity() {
 
     private fun askName(uri: Uri) {
         val et = EditText(this)
-        et.hint = "Имя персонажа"
+        et.hint = tr("char_name_hint")
         val g = RadioGroup(this)
-        g.addView(RadioButton(this).apply { text = "Голос: женский"; id = 1 })
-        g.addView(RadioButton(this).apply { text = "Голос: мужской"; id = 2 })
-        g.addView(RadioButton(this).apply { text = "Голос: обычный"; id = 3 })
+        g.addView(RadioButton(this).apply { text = tr("voice_f"); id = 1 })
+        g.addView(RadioButton(this).apply { text = tr("voice_m"); id = 2 })
+        g.addView(RadioButton(this).apply { text = tr("voice_n"); id = 3 })
         g.check(1)
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
@@ -422,14 +499,14 @@ class MainActivity : Activity() {
         box.addView(et)
         box.addView(g)
         AlertDialog.Builder(this)
-            .setTitle("Название скина")
-            .setMessage("Фон уберётся сам, если он зелёный или серо-белая «клетка» (или у PNG уже есть прозрачность).")
+            .setTitle(tr("dlg_title"))
+            .setMessage(tr("dlg_msg"))
             .setView(box)
-            .setPositiveButton("Добавить") { _, _ ->
+            .setPositiveButton(tr("add")) { _, _ ->
                 val gen = when (g.checkedRadioButtonId) { 2 -> "m"; 3 -> "n"; else -> "f" }
-                saveSkin(et.text.toString().trim().ifBlank { "Мой скин" }, uri, gen)
+                saveSkin(et.text.toString().trim().ifBlank { tr("my_skin") }, uri, gen)
             }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton(tr("cancel"), null)
             .show()
     }
 
@@ -445,7 +522,7 @@ class MainActivity : Activity() {
             prefs.edit().putInt("skin", allSkins(this).size - 1).apply()
             recreate()
         } catch (e: Exception) {
-            Toast.makeText(this, "Не удалось добавить картинку", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, tr("add_fail"), Toast.LENGTH_LONG).show()
         }
     }
 

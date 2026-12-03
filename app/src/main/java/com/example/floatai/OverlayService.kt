@@ -83,6 +83,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun tr(key: String) = Lang.t(this, key)
+
     // миллиметры на экране (физический размер)
     private fun mm(v: Int) =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, v.toFloat(), resources.displayMetrics).toInt()
@@ -97,10 +99,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         avatarBmp = loadSkinBitmap(this, skin)
         mainColor = skinColor(avatarBmp)
 
-        val ch = NotificationChannel("f", "Помощник", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel("f", tr("channel"), NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         val n = Notification.Builder(this, "f")
-            .setContentTitle("ИИ-помощник работает")
+            .setContentTitle(tr("notif"))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
         startForeground(1, n)
@@ -114,7 +116,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("ru")
+            val lc = Lang.code(this)
+            val res = tts?.setLanguage(Lang.ttsLocale(lc)) ?: TextToSpeech.LANG_NOT_SUPPORTED
+            if (lc == "tk" && (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED)) {
+                tts?.setLanguage(Locale("tr")) // туркменского голоса нет, берём близкий турецкий
+            }
             ttsReady = true
         }
     }
@@ -369,7 +375,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         scroll.addView(log)
 
         input = EditText(this)
-        input.hint = "Напишите вопрос…"
+        input.hint = tr("hint")
         input.setTextColor(Color.WHITE)
         input.setHintTextColor(Color.LTGRAY)
         input.maxLines = 3
@@ -429,7 +435,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 .setStartDelay(delay).setDuration(380)
                 .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).start()
         }
-        if (log.childCount == 0) addMsg("Привет! Чем могу помочь?", false)
+        if (log.childCount == 0) addMsg(tr("greeting"), false)
     }
 
     // вытянули шторку: выходит персонаж и всплывает чат
@@ -440,7 +446,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         startFloat()
         wm.addView(avatar, charParams)
         popChat(150)
-        speak("Привет!", false)
+        speak(tr("hello"), false)
     }
 
     // персонаж остаётся, чат снова открывается
@@ -498,12 +504,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         t.text = text
         t.textSize = 15f
         t.setPadding(dp(12), dp(8), dp(12), dp(8))
-        t.setTextColor(if (user) Color.WHITE else Color.BLACK)
+        val darkTheme = prefs.getString("theme", "light") == "dark"
+        t.setTextColor(if (user || darkTheme) Color.WHITE else Color.BLACK)
         t.background = GradientDrawable().apply {
             if (user) {
                 setColor(Color.argb(215, Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)))
             } else {
-                setColor(Color.argb(205, 255, 255, 255))
+                setColor(if (darkTheme) Color.argb(220, 36, 32, 54) else Color.argb(205, 255, 255, 255))
             }
             cornerRadius = dp(14).toFloat()
         }
@@ -522,34 +529,35 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun speak(t: String, force: Boolean) {
         if (ttsReady && (force || prefs.getBoolean("voice", true))) {
             val g = skin.gender
-            tts?.setPitch(if (g == "f") 1.35f else if (g == "m") 0.6f else 1.0f)
-            tts?.setSpeechRate(if (g == "m") 0.9f else 1.0f)
+            val mi = Lang.code(this) == "mi"
+            tts?.setPitch(if (mi) 1.9f else if (g == "f") 1.35f else if (g == "m") 0.6f else 1.0f)
+            tts?.setSpeechRate(if (mi) 1.2f else if (g == "m") 0.9f else 1.0f)
             tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "a")
         }
     }
 
     private fun listen() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            addMsg("Разрешите микрофон в приложении (кнопка 2).", false)
+            addMsg(tr("no_mic"), false)
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            addMsg("Распознавание речи недоступно на этом телефоне.", false)
+            addMsg(tr("no_rec"), false)
             return
         }
         val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
         rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { input.hint = "Слушаю…" }
+            override fun onReadyForSpeech(params: Bundle?) { input.hint = tr("listening") }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
-                input.hint = "Напишите вопрос…"
-                addMsg("Не расслышал, попробуйте ещё раз.", false)
+                input.hint = tr("hint")
+                addMsg(tr("didnt_hear"), false)
             }
             override fun onResults(results: Bundle?) {
-                input.hint = "Напишите вопрос…"
+                input.hint = tr("hint")
                 val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (t != null) send(t, true)
             }
@@ -558,7 +566,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         })
         rec.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Lang.sttTag(Lang.code(this)))
         })
     }
 
@@ -570,7 +578,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val key = prefs.getString(if (gem) "gkey" else "key", "") ?: ""
         addMsg(q, true)
         if (key.isBlank()) {
-            addMsg("Сначала введите ключ API в приложении.", false)
+            addMsg(tr("no_key"), false)
             return
         }
         history.put(JSONObject().put("role", "user").put("content", q))
@@ -580,7 +588,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             ui.post {
                 if (reply == null) {
                     history.remove(history.length() - 1)
-                    wait.text = "Не вышло получить ответ. Проверьте ключ, модель и интернет. $lastErr"
+                    wait.text = "${tr("err")} $lastErr"
                 } else {
                     history.put(JSONObject().put("role", "assistant").put("content", reply))
                     wait.text = reply
@@ -610,7 +618,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val sys = JSONObject().put(
             "parts",
             JSONArray().put(
-                JSONObject().put("text", "Ты дружелюбный ИИ-помощник на экране телефона. Отвечай коротко, на языке пользователя.")
+                JSONObject().put("text", Lang.sysPrompt(Lang.code(this)))
             )
         )
         val body = JSONObject().put("systemInstruction", sys).put("contents", contents)
@@ -645,7 +653,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val body = JSONObject()
             .put("model", "claude-haiku-5-5")
             .put("max_tokens", 1000)
-            .put("system", "Ты дружелюбный ИИ-помощник на экране телефона. Отвечай коротко, на языке пользователя.")
+            .put("system", Lang.sysPrompt(Lang.code(this)))
             .put("messages", history)
         val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
         c.requestMethod = "POST"

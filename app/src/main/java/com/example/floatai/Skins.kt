@@ -35,7 +35,7 @@ fun loadSkinBitmap(ctx: Context, s: Skin): Bitmap {
     return try {
         when (s.kind) {
             "asset" -> decodeSampled(ctx.assets.open(s.ref).use { it.readBytes() })
-            "file" -> cropToContent(removeBackground(decodeSampled(File(s.ref).readBytes())))
+            "file" -> cropToContent(fixGreen(removeBackground(decodeSampled(File(s.ref).readBytes()))))
             else -> pianoBitmap()
         }
     } catch (e: Exception) {
@@ -107,29 +107,30 @@ fun skinColor(b: Bitmap): Int {
     return Color.HSVToColor(hsv)
 }
 
-// ---------- удаление фона: зелёный, серо-белая «клетка» или любой однотонный фон ----------
+// ---------- удаление фона: зелёный экран или серо-белая «клетка» ----------
+// Принцип: зелёный убирается по всей картинке (в том числе «карманы» внутри персонажа),
+// клетка распознаётся по узору (светлый/серый квадрат, рядом квадрат другого тона),
+// поэтому светлые волосы и одежда не стираются.
 
-private fun binKey(p: Int) =
-    ((Color.red(p) shr 4) shl 8) or ((Color.green(p) shr 4) shl 4) or (Color.blue(p) shr 4)
+private fun gdiffOf(p: Int): Int = Color.green(p) - maxOf(Color.red(p), Color.blue(p))
 
-private fun isGreenKey(p: Int, k: Float): Boolean {
-    val r = Color.red(p)
-    val g = Color.green(p)
-    val b = Color.blue(p)
-    return g > 80 && g > r * k && g > b * k
+// убирает остатки ярко-зелёного (чистый «хромакей») на уже вырезанной картинке
+fun fixGreen(b: Bitmap): Bitmap {
+    val w = b.width
+    val h = b.height
+    val px = IntArray(w * h)
+    b.getPixels(px, 0, w, 0, 0, w, h)
+    var changed = false
+    for (i in px.indices) {
+        val p = px[i]
+        if (Color.alpha(p) > 0 && Color.green(p) >= 140 && gdiffOf(p) >= 90) {
+            px[i] = 0
+            changed = true
+        }
+    }
+    if (!changed) return b
+    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
 }
-
-private fun isLightGray(p: Int, spread: Int, minV: Int): Boolean {
-    val r = Color.red(p)
-    val g = Color.green(p)
-    val b = Color.blue(p)
-    return (maxOf(r, g, b) - minOf(r, g, b)) < spread && minOf(r, g, b) > minV
-}
-
-private fun colorDist(a: Int, b: Int): Int =
-    Math.abs(Color.red(a) - Color.red(b)) +
-        Math.abs(Color.green(a) - Color.green(b)) +
-        Math.abs(Color.blue(a) - Color.blue(b))
 
 fun removeBackground(src: Bitmap): Bitmap {
     val w = src.width
@@ -142,87 +143,201 @@ fun removeBackground(src: Bitmap): Bitmap {
     for (p in px) if (Color.alpha(p) < 250) clear++
     if (clear > w * h / 50) return src
 
-    // пиксели по краю картинки
     val total = 2 * (w + h)
     val border = IntArray(total)
     var n = 0
     for (x in 0 until w) { border[n++] = x; border[n++] = (h - 1) * w + x }
     for (y in 0 until h) { border[n++] = y * w; border[n++] = y * w + w - 1 }
 
-    // фон = зелёный или серо-белая «клетка» (других фонов не трогаем)
-    fun isBg(p: Int, loose: Boolean): Boolean {
-        if (isGreenKey(p, if (loose) 1.15f else 1.4f)) return true
-        return isLightGray(p, if (loose) 26 else 16, if (loose) 150 else 175)
+    // 1. зелёный экран: зелёного много по краю картинки
+    var gb = 0
+    for (i in border) {
+        val p = px[i]
+        if (Color.green(p) > 100 && gdiffOf(p) > 60) gb++
     }
+    if (gb * 4 >= total) return greenKey(px, w, h)
 
-    // заливка фона от краёв
-    val bg = BooleanArray(w * h)
-    val stack = IntArray(w * h)
-    var sp = 0
-    fun push(i: Int) {
-        if (!bg[i] && isBg(px[i], false)) {
-            bg[i] = true
-            stack[sp++] = i
-        }
-    }
-    for (i in border) push(i)
-    while (sp > 0) {
-        val i = stack[--sp]
-        val x = i % w
-        val y = i / w
-        if (x > 0) push(i - 1)
-        if (x < w - 1) push(i + 1)
-        if (y > 0) push(i - w)
-        if (y < h - 1) push(i + w)
-    }
+    // 2. серо-белая клетка
+    return checkerKey(px, w, h, border) ?: src
+}
 
-    var removed = 0
-    for (v in bg) if (v) removed++
-    // фон не найден или почти вся картинка «фон» — не трогаем
-    if (removed < w * h / 100 || removed > w * h * 995 / 1000) return src
-
-    var greenCnt = 0
-    for (i in px.indices) if (bg[i] && isGreenKey(px[i], 1.4f)) greenCnt++
-    val greenBg = greenCnt > removed / 2
-
-    // срезаем кайму фона у края персонажа
-    repeat(2) {
-        val edge = ArrayList<Int>()
-        for (i in px.indices) {
-            if (bg[i]) continue
-            val x = i % w
-            val y = i / w
-            val near = (x > 0 && bg[i - 1]) || (x < w - 1 && bg[i + 1]) ||
-                (y > 0 && bg[i - w]) || (y < h - 1 && bg[i + w])
-            if (near && isBg(px[i], true)) edge.add(i)
-        }
-        for (i in edge) bg[i] = true
-    }
-
-    // убираем зелёный отсвет у края (для зелёного фона)
-    var nearBg = bg.copyOf()
-    repeat(3) {
-        val nx = nearBg.copyOf()
-        for (i in px.indices) {
-            if (nearBg[i]) continue
-            val x = i % w
-            val y = i / w
-            if ((x > 0 && nearBg[i - 1]) || (x < w - 1 && nearBg[i + 1]) ||
-                (y > 0 && nearBg[i - w]) || (y < h - 1 && nearBg[i + w])
-            ) nx[i] = true
-        }
-        nearBg = nx
-    }
-
-    // мягкий край: размываем прозрачность на 1 пиксель и чуть сжимаем
-    val al = IntArray(w * h) { if (bg[it]) 0 else 255 }
+private fun greenKey(px: IntArray, w: Int, h: Int): Bitmap {
     val out = IntArray(w * h)
+    for (i in px.indices) {
+        val p = px[i]
+        val r = Color.red(p)
+        var g = Color.green(p)
+        val b = Color.blue(p)
+        val gd = g - maxOf(r, b)
+        val a = 1f - ((gd - 25) / 55f).coerceIn(0f, 1f)
+        if (a <= 0f) {
+            out[i] = 0
+            continue
+        }
+        if (gd > 0) g = minOf(g, maxOf(r, b))
+        out[i] = Color.argb((a * 255).toInt(), r, g, b)
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+private fun checkerKey(px: IntArray, w: Int, h: Int, border: IntArray): Bitmap? {
+    val n = w * h
+    val m = IntArray(n)
+    val flat = BooleanArray(n)
+    for (i in 0 until n) {
+        val p = px[i]
+        val r = Color.red(p)
+        val g = Color.green(p)
+        val b = Color.blue(p)
+        m[i] = (r + g + b) / 3
+        flat[i] = (maxOf(r, g, b) - minOf(r, g, b)) < 14
+    }
+
+    // два тона клетки: светлый и серый (по светлым серым пикселям на краю)
+    val vals = ArrayList<Int>()
+    for (i in border) {
+        val p = px[i]
+        if (flat[i] && minOf(Color.red(p), Color.green(p), Color.blue(p)) > 150) vals.add(m[i])
+    }
+    if (vals.size * 5 < border.size) return null
+    vals.sort()
+    var lo = vals[vals.size / 10].toFloat()
+    var hi = vals[vals.size * 9 / 10].toFloat()
+    var nLo = 0
+    var nHi = 0
+    repeat(8) {
+        val mid = (lo + hi) / 2f
+        var sl = 0f
+        var sh = 0f
+        var cl = 0
+        var ch = 0
+        for (v in vals) {
+            if (v < mid) { sl += v; cl++ } else { sh += v; ch++ }
+        }
+        if (cl == 0 || ch == 0) return null
+        lo = sl / cl
+        hi = sh / ch
+        nLo = cl
+        nHi = ch
+    }
+    if (hi - lo < 12f || minOf(nLo, nHi) * 100 < vals.size * 15) return null
+    val tol = maxOf(7f, (hi - lo) / 3f)
+
+    // 1 = светлый тон, 2 = серый тон, 3 = переход между ними
+    val cls = IntArray(n)
+    for (i in 0 until n) {
+        if (!flat[i]) continue
+        val v = m[i].toFloat()
+        cls[i] = when {
+            Math.abs(v - hi) < tol -> 1
+            Math.abs(v - lo) < tol -> 2
+            v > lo + tol && v < hi - tol -> 3
+            else -> 0
+        }
+    }
+
+    // размер клетки = типичная длина квадрата на краях картинки
+    val runs = ArrayList<Int>()
+    fun scan(len: Int, at: (Int) -> Int) {
+        var prev = 0
+        var start = 0
+        var zc = 0
+        for (i in 0 until len) {
+            var c = at(i)
+            if (c == 3) c = 0
+            if (c == 0) {
+                zc++
+                if (zc > 3) prev = 0
+                continue
+            }
+            zc = 0
+            if (prev == 0) {
+                prev = c
+                start = i
+            } else if (c != prev) {
+                runs.add(i - start)
+                start = i
+                prev = c
+            }
+        }
+    }
+    for (y in intArrayOf(0, 3, h - 1, h - 4)) {
+        if (y in 0 until h) scan(w) { x -> cls[y * w + x] }
+    }
+    for (x in intArrayOf(0, 3, w - 1, w - 4)) {
+        if (x in 0 until w) scan(h) { y -> cls[y * w + x] }
+    }
+    val good = runs.filter { it >= 3 }.sorted()
+    if (good.size < 3) return null
+    val c = good[good.size / 2]
+    if (c < 4) return null
+
+    // «ровные» середины квадратов (все 8 соседей того же тона)
+    val ecls = IntArray(n)
+    for (y in 1 until h - 1) {
+        for (x in 1 until w - 1) {
+            val i = y * w + x
+            val k = cls[i]
+            if (k != 1 && k != 2) continue
+            var ok = true
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    if (cls[i + dy * w + dx] != k) ok = false
+                }
+            }
+            if (ok) ecls[i] = k
+        }
+    }
+
+    // пиксель — клетка, если на расстоянии квадрата и по горизонтали, и по вертикали лежит квадрат другого тона
+    val mask = BooleanArray(n)
+    val shifts = intArrayOf(c, -c)
     for (y in 0 until h) {
         for (x in 0 until w) {
             val i = y * w + x
-            if (bg[i] && !nearBg[i]) { out[i] = 0; continue }
+            val k = ecls[i]
+            if (k == 0) continue
+            val opp = 3 - k
+            var hO = false
+            var vO = false
+            for (s in shifts) {
+                for (d in -2..2) {
+                    val xx = x + s + d
+                    if (xx in 0 until w && ecls[y * w + xx] == opp) hO = true
+                    val yy = y + s + d
+                    if (yy in 0 until h && ecls[yy * w + x] == opp) vO = true
+                }
+            }
+            if (hO && vO) mask[i] = true
+        }
+    }
+
+    // добираем края квадратов и переходы между ними
+    repeat(3) {
+        val add = ArrayList<Int>()
+        for (i in 0 until n) {
+            if (mask[i] || cls[i] == 0) continue
+            val x = i % w
+            val y = i / w
+            if ((x > 0 && mask[i - 1]) || (x < w - 1 && mask[i + 1]) ||
+                (y > 0 && mask[i - w]) || (y < h - 1 && mask[i + w])
+            ) add.add(i)
+        }
+        for (i in add) mask[i] = true
+    }
+
+    var removed = 0
+    for (v in mask) if (v) removed++
+    if (removed < n / 100 || removed > n * 995 / 1000) return null
+
+    // мягкий край
+    val al = IntArray(n) { if (mask[it]) 0 else 255 }
+    val out = IntArray(n)
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val i = y * w + x
             var s = 0
-            var c = 0
+            var cnt = 0
             for (dy in -1..1) {
                 val yy = y + dy
                 if (yy < 0 || yy >= h) continue
@@ -230,17 +345,11 @@ fun removeBackground(src: Bitmap): Bitmap {
                     val xx = x + dx
                     if (xx < 0 || xx >= w) continue
                     s += al[yy * w + xx]
-                    c++
+                    cnt++
                 }
             }
-            val a = ((s / c - 80) * 255 / 175).coerceIn(0, 255)
-            if (a == 0) { out[i] = 0; continue }
-            val p = px[i]
-            var r = Color.red(p)
-            var g = Color.green(p)
-            val b = Color.blue(p)
-            if (greenBg && nearBg[i] && !bg[i]) g = minOf(g, maxOf(r, b))
-            out[i] = Color.argb(a, r, g, b)
+            val a = ((s / cnt - 80) * 255 / 175).coerceIn(0, 255)
+            out[i] = if (a == 0) 0 else Color.argb(a, Color.red(px[i]), Color.green(px[i]), Color.blue(px[i]))
         }
     }
     return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
