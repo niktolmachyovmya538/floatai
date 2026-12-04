@@ -72,7 +72,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var lastErr = ""
 
     private val ui = Handler(Looper.getMainLooper())
-    private val history = JSONArray()
+    private val claudeMsgs = JSONArray()
+    private val gemMsgs = JSONArray()
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
@@ -566,11 +567,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         })
         rec.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Lang.sttTag(Lang.code(this)))
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Lang.sttTag(Lang.code(this@OverlayService)))
         })
     }
 
-    // ---------- запрос к Claude ----------
+    // ---------- запросы к ИИ с вызовом инструментов ----------
 
     private fun send(q: String, byVoice: Boolean = false) {
         if (q.isBlank()) return
@@ -581,17 +582,36 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             addMsg(tr("no_key"), false)
             return
         }
-        history.put(JSONObject().put("role", "user").put("content", q))
+        val msgs = if (gem) gemMsgs else claudeMsgs
+        val mark = msgs.length()
+        if (gem) {
+            msgs.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
+        } else {
+            msgs.put(JSONObject().put("role", "user").put("content", q))
+        }
         val wait = addMsg("…", false)
+        val notes = StringBuilder()
+        val onTool: (String) -> Unit = { s ->
+            ui.post {
+                notes.append("🔧 ").append(s).append("\n")
+                wait.text = notes.toString() + "…"
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
         Thread {
-            val reply = try { if (gem) askGemini(key) else ask(key) } catch (e: Exception) { lastErr = (e.message ?: "").take(160); null }
+            val reply = try {
+                if (gem) agentGemini(key, onTool) else agentClaude(key, onTool)
+            } catch (e: Exception) {
+                lastErr = (e.message ?: "").take(160)
+                null
+            }
             ui.post {
                 if (reply == null) {
-                    history.remove(history.length() - 1)
+                    while (msgs.length() > mark) msgs.remove(msgs.length() - 1)
                     wait.text = "${tr("err")} $lastErr"
                 } else {
-                    history.put(JSONObject().put("role", "assistant").put("content", reply))
-                    wait.text = reply
+                    val foot = notes.toString().trim()
+                    wait.text = if (foot.isEmpty()) reply else reply + "\n\n" + foot
                     bounce()
                     speak(reply, byVoice)
                 }
@@ -606,73 +626,109 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         txt.take(140)
     }
 
-    private fun askGemini(key: String): String {
-        val model = prefs.getString("gmodel", "gemini-3.8-flash") ?: "gemini-3.8-flash"
-        val contents = JSONArray()
-        for (i in 0 until history.length()) {
-            val m = history.getJSONObject(i)
-            val role = if (m.getString("role") == "assistant") "model" else "user"
-            val part = JSONObject().put("text", m.getString("content"))
-            contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(part)))
-        }
-        val sys = JSONObject().put(
-            "parts",
-            JSONArray().put(
-                JSONObject().put("text", Lang.sysPrompt(Lang.code(this)))
-            )
-        )
-        val body = JSONObject().put("systemInstruction", sys).put("contents", contents)
+    private fun httpJson(url: String, headers: Map<String, String>, body: JSONObject): JSONObject {
         var last = ""
         for (attempt in 0 until 3) {
-            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                .openConnection() as HttpURLConnection
+            val c = URL(url).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
             c.setRequestProperty("content-type", "application/json")
-            c.setRequestProperty("x-goog-api-key", key)
+            for ((k, v) in headers) c.setRequestProperty(k, v)
             c.connectTimeout = 15000
             c.readTimeout = 60000
             c.doOutput = true
             c.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = c.responseCode
             val txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
-            if (code in 200..299) {
-                val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts")
-                val sb = StringBuilder()
-                for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
-                return sb.toString().ifBlank { "…" }
-            }
+            if (code in 200..299) return JSONObject(txt)
             last = errText(txt)
-            if (code != 503 && code != 429) break
+            if (code != 503 && code != 429 && code != 529) break
             Thread.sleep(1500L * (attempt + 1))
         }
         throw Exception(last)
     }
 
-    private fun ask(key: String): String {
-        val body = JSONObject()
-            .put("model", "claude-haiku-5-5")
-            .put("max_tokens", 1000)
-            .put("system", Lang.sysPrompt(Lang.code(this)))
-            .put("messages", history)
-        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.setRequestProperty("content-type", "application/json")
-        c.setRequestProperty("x-api-key", key)
-        c.setRequestProperty("anthropic-version", "2023-06-01")
-        c.connectTimeout = 15000
-        c.readTimeout = 60000
-        c.doOutput = true
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val ok = c.responseCode in 200..299
-        val txt = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (!ok) throw Exception(errText(txt))
-        val arr = JSONObject(txt).getJSONArray("content")
-        val sb = StringBuilder()
-        for (i in 0 until arr.length()) {
-            val blk = arr.getJSONObject(i)
-            if (blk.optString("type") == "text") sb.append(blk.getString("text"))
+    private fun agentClaude(key: String, onTool: (String) -> Unit): String {
+        for (step in 0 until 6) {
+            val body = JSONObject()
+                .put("model", "claude-haiku-5-5")
+                .put("max_tokens", 1500)
+                .put("system", Lang.sysPrompt(Lang.code(this)))
+                .put("tools", Tools.claudeTools())
+                .put("messages", claudeMsgs)
+            val resp = httpJson(
+                "https://api.anthropic.com/v1/messages",
+                mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01"),
+                body
+            )
+            val content = resp.getJSONArray("content")
+            claudeMsgs.put(JSONObject().put("role", "assistant").put("content", content))
+            val results = JSONArray()
+            val sb = StringBuilder()
+            for (i in 0 until content.length()) {
+                val b = content.getJSONObject(i)
+                when (b.optString("type")) {
+                    "text" -> sb.append(b.getString("text"))
+                    "tool_use" -> {
+                        val name = b.getString("name")
+                        val input = b.optJSONObject("input") ?: JSONObject()
+                        onTool(name + " " + input.toString().take(80))
+                        val out = Tools.run(this, name, input)
+                        results.put(
+                            JSONObject().put("type", "tool_result")
+                                .put("tool_use_id", b.getString("id")).put("content", out)
+                        )
+                    }
+                }
+            }
+            if (results.length() == 0) return sb.toString().ifBlank { "…" }
+            claudeMsgs.put(JSONObject().put("role", "user").put("content", results))
         }
-        return sb.toString().ifBlank { "…" }
+        return "…"
+    }
+
+    private fun agentGemini(key: String, onTool: (String) -> Unit): String {
+        val model = prefs.getString("gmodel", "gemini-3.8-flash") ?: "gemini-3.8-flash"
+        val sys = JSONObject().put(
+            "parts",
+            JSONArray().put(JSONObject().put("text", Lang.sysPrompt(Lang.code(this))))
+        )
+        for (step in 0 until 6) {
+            val body = JSONObject()
+                .put("systemInstruction", sys)
+                .put("contents", gemMsgs)
+                .put("tools", Tools.geminiTools())
+            val resp = httpJson(
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
+                mapOf("x-goog-api-key" to key),
+                body
+            )
+            val content = resp.getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+            if (!content.has("role")) content.put("role", "model")
+            gemMsgs.put(content)
+            val parts = content.optJSONArray("parts") ?: JSONArray()
+            val responses = JSONArray()
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                if (p.has("functionCall")) {
+                    val fc = p.getJSONObject("functionCall")
+                    val name = fc.getString("name")
+                    val args = fc.optJSONObject("args") ?: JSONObject()
+                    onTool(name + " " + args.toString().take(80))
+                    val out = Tools.run(this, name, args)
+                    responses.put(
+                        JSONObject().put(
+                            "functionResponse",
+                            JSONObject().put("name", name).put("response", JSONObject().put("result", out))
+                        )
+                    )
+                } else if (p.has("text") && !p.optBoolean("thought", false)) {
+                    sb.append(p.getString("text"))
+                }
+            }
+            if (responses.length() == 0) return sb.toString().ifBlank { "…" }
+            gemMsgs.put(JSONObject().put("role", "user").put("parts", responses))
+        }
+        return "…"
     }
 }

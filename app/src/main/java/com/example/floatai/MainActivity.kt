@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
@@ -66,6 +67,57 @@ class MainActivity : Activity() {
         muted = Color.parseColor(if (dark) "#A39FB8" else "#6E6A80")
         soft = Color.parseColor(if (dark) "#2B2644" else "#EFEAFF")
         line = Color.parseColor(if (dark) "#3A3552" else "#D9D3EE")
+    }
+
+    private fun showTerms(first: Boolean) {
+        val t = TextView(this)
+        t.text = tr("terms")
+        t.textSize = 13f
+        t.setPadding(dp(20), dp(8), dp(20), dp(8))
+        val sv = ScrollView(this)
+        sv.addView(t)
+        val theme = if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        val b = AlertDialog.Builder(this, theme).setTitle(tr("terms_title")).setView(sv)
+        if (first) {
+            b.setCancelable(false)
+            b.setPositiveButton(tr("accept")) { _, _ ->
+                prefs.edit().putInt("terms_v", 1).apply()
+                if (!prefs.getBoolean("guide_seen", false)) {
+                    prefs.edit().putBoolean("guide_seen", true).apply()
+                    showGuide()
+                }
+            }
+            b.setNegativeButton(tr("decline")) { _, _ -> finishAffinity() }
+        } else {
+            b.setPositiveButton(tr("ok"), null)
+        }
+        b.show()
+    }
+
+    private fun showGuide() {
+        val t = TextView(this)
+        t.text = tr("guide")
+        t.textSize = 14f
+        t.setPadding(dp(20), dp(8), dp(20), dp(8))
+        val sv = ScrollView(this)
+        sv.addView(t)
+        val theme = if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        AlertDialog.Builder(this, theme)
+            .setTitle(tr("guide_title"))
+            .setView(sv)
+            .setPositiveButton(tr("ok"), null)
+            .show()
+    }
+
+    // доступ ко всем файлам нужен, чтобы помощник мог искать файлы на телефоне
+    private fun askFiles() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        } else {
+            requestPermissions(arrayOf("android.permission.READ_EXTERNAL_STORAGE"), 2)
+        }
     }
 
     private fun setLang(code: String) {
@@ -307,6 +359,10 @@ class MainActivity : Activity() {
         head.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(head, lp(MATCH, WRAP))
 
+        // ----- инструкция -----
+        val cGuide = card(root, tr("sec_guide"))
+        cGuide.addView(primary(tr("guide_btn")) { showGuide() }, lp(MATCH, dp(48), 10))
+
         // ----- тема -----
         val cTheme = card(root, tr("theme"))
         val themeRow = LinearLayout(this)
@@ -410,9 +466,12 @@ class MainActivity : Activity() {
                 arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1
             )
         }, lp(MATCH, dp(48), 8))
+        cRun.addView(secondary(tr("b_files")) { askFiles() }, lp(MATCH, dp(48), 8))
         cRun.addView(primary(tr("b3")) {
             saveKey()
-            if (!Settings.canDrawOverlays(this)) {
+            if (prefs.getInt("terms_v", 0) < 1) {
+                showTerms(true)
+            } else if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, tr("toast_b1"), Toast.LENGTH_LONG).show()
             } else {
                 stopService(Intent(this, OverlayService::class.java))
@@ -424,6 +483,9 @@ class MainActivity : Activity() {
             stopService(Intent(this, OverlayService::class.java))
         }, lp(MATCH, dp(48), 8))
 
+        val cTerms = card(root, tr("sec_terms"))
+        cTerms.addView(secondary(tr("terms_btn")) { showTerms(false) }, lp(MATCH, dp(48), 10))
+
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(pageBg)
         scroll.addView(root)
@@ -433,6 +495,14 @@ class MainActivity : Activity() {
         window.decorView.setBackgroundColor(pageBg)
         window.decorView.systemUiVisibility =
             if (dark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+
+        // инструкция показывается при первом запуске и всегда доступна кнопкой выше
+        if (prefs.getInt("terms_v", 0) < 1) {
+            scroll.post { showTerms(true) }
+        } else if (!prefs.getBoolean("guide_seen", false)) {
+            prefs.edit().putBoolean("guide_seen", true).apply()
+            scroll.post { showGuide() }
+        }
     }
 
     // ----- иконка на рабочий стол -----
