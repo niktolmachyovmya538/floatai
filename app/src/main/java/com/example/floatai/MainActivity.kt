@@ -96,7 +96,7 @@ class MainActivity : Activity() {
 
     private fun showGuide() {
         val t = TextView(this)
-        t.text = tr("guide")
+        t.text = tr("guide") + "\n\n" + tr("guide2")
         t.textSize = 14f
         t.setPadding(dp(20), dp(8), dp(20), dp(8))
         val sv = ScrollView(this)
@@ -404,7 +404,7 @@ class MainActivity : Activity() {
         // ----- персонаж -----
         val cPers = card(root, tr("character"))
         cPers.addView(skinRow(skins, sel), lp(MATCH, WRAP, 4))
-        cPers.addView(secondary(tr("add_char")) { pickImage() }, lp(MATCH, dp(48), 10))
+        cPers.addView(secondary(tr("add_char")) { chooseAdd() }, lp(MATCH, dp(48), 10))
         cPers.addView(secondary(tr("pin_icon")) { pinIcon() }, lp(MATCH, dp(48), 8))
 
         // ----- какой ИИ -----
@@ -449,6 +449,12 @@ class MainActivity : Activity() {
         sw.isChecked = prefs.getBoolean("voice", true)
         sw.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("voice", c).apply() }
         cSet.addView(sw, lp(MATCH, WRAP, 8))
+        val sw2 = Switch(this)
+        sw2.text = tr("shimeji_sw")
+        sw2.setTextColor(ink)
+        sw2.isChecked = prefs.getBoolean("shimeji", true)
+        sw2.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("shimeji", c).apply() }
+        cSet.addView(sw2, lp(MATCH, WRAP, 8))
         cSet.addView(slider(tr("size_char"), "chsz", 15, 60, 25))
         cSet.addView(slider(tr("h_strip"), "sth", 6, 60, 10))
         cSet.addView(slider(tr("w_strip"), "stw", 3, 15, 5))
@@ -541,6 +547,32 @@ class MainActivity : Activity() {
 
     // ----- добавление своего персонажа -----
 
+    private fun dialogTheme() =
+        if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+
+    // три кнопки: из галереи, нарисовать самому, отмена
+    private fun chooseAdd() {
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle(tr("add_title"))
+            .setPositiveButton(tr("from_gallery")) { _, _ -> pickImage() }
+            .setNeutralButton(tr("draw_self")) { _, _ -> chooseCanvas() }
+            .setNegativeButton(tr("cancel"), null)
+            .show()
+    }
+
+    private fun chooseCanvas() {
+        val sizes = intArrayOf(32, 64, 128, 256, 512)
+        val names = Array(sizes.size) { "${sizes[it]} × ${sizes[it]}" }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle(tr("canvas_size"))
+            .setItems(names) { _, which ->
+                startActivityForResult(
+                    Intent(this, EditorActivity::class.java).putExtra("draw", true).putExtra("size", sizes[which]), 8
+                )
+            }
+            .show()
+    }
+
     private fun pickImage() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
         i.addCategory(Intent.CATEGORY_OPENABLE)
@@ -552,47 +584,13 @@ class MainActivity : Activity() {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         val uri = data?.data
-        if (req == 7 && res == RESULT_OK && uri != null) askName(uri)
-    }
-
-    private fun askName(uri: Uri) {
-        val et = EditText(this)
-        et.hint = tr("char_name_hint")
-        val g = RadioGroup(this)
-        g.addView(RadioButton(this).apply { text = tr("voice_f"); id = 1 })
-        g.addView(RadioButton(this).apply { text = tr("voice_m"); id = 2 })
-        g.addView(RadioButton(this).apply { text = tr("voice_n"); id = 3 })
-        g.check(1)
-        val box = LinearLayout(this)
-        box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(20), dp(8), dp(20), 0)
-        box.addView(et)
-        box.addView(g)
-        AlertDialog.Builder(this)
-            .setTitle(tr("dlg_title"))
-            .setMessage(tr("dlg_msg"))
-            .setView(box)
-            .setPositiveButton(tr("add")) { _, _ ->
-                val gen = when (g.checkedRadioButtonId) { 2 -> "m"; 3 -> "n"; else -> "f" }
-                saveSkin(et.text.toString().trim().ifBlank { tr("my_skin") }, uri, gen)
-            }
-            .setNegativeButton(tr("cancel"), null)
-            .show()
-    }
-
-    private fun saveSkin(name: String, uri: Uri, gender: String) {
-        try {
-            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            val cut = cropToContent(removeBackground(decodeSampled(bytes)))
-            val f = File(filesDir, "skin_${System.currentTimeMillis()}.png")
-            f.outputStream().use { out -> cut.compress(Bitmap.CompressFormat.PNG, 100, out) }
-            val arr = JSONArray(prefs.getString("custom", "[]"))
-            arr.put(JSONObject().put("name", name).put("file", f.absolutePath).put("gender", gender))
-            prefs.edit().putString("custom", arr.toString()).apply()
-            prefs.edit().putInt("skin", allSkins(this).size - 1).apply()
+        if (req == 7 && res == RESULT_OK && uri != null) {
+            // открывается редактор вырезки персонажа
+            startActivityForResult(
+                Intent(this, EditorActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), 8
+            )
+        } else if (req == 8 && res == RESULT_OK) {
             recreate()
-        } catch (e: Exception) {
-            Toast.makeText(this, tr("add_fail"), Toast.LENGTH_LONG).show()
         }
     }
 

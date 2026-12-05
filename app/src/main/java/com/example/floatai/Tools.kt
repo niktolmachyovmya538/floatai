@@ -1,5 +1,6 @@
 package com.example.floatai
 
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -16,6 +17,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.provider.ContactsContract
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
@@ -85,6 +88,21 @@ object Tools {
             listOf(Param("path", "string", "Directory path", false))
         ),
         ToolDef("open_file", "Open a file by its full path in a suitable app.", listOf(Param("path", "string", "Full file path"))),
+        ToolDef(
+            "show_in_folder",
+            "Open the file manager at the folder that contains the given file (or at the given folder) so the user can see where it is.",
+            listOf(Param("path", "string", "Full path of a file or a folder"))
+        ),
+        ToolDef(
+            "open_screen",
+            "Open a common screen or tab of the phone.",
+            listOf(Param("name", "string", "Screen", true, listOf("downloads", "gallery", "files", "contacts", "calendar", "clock")))
+        ),
+        ToolDef(
+            "open_app_info",
+            "Open the system info page of an app (permissions, storage, clear data, force stop).",
+            listOf(Param("name", "string", "App name"))
+        ),
         ToolDef("storage_info", "Show free and total internal storage.", emptyList()),
         ToolDef("open_app", "Open an installed app by its name.", listOf(Param("name", "string", "App name, e.g. YouTube"))),
         ToolDef("list_apps", "List installed apps, optionally filtered by a name part.", listOf(Param("filter", "string", "Name part", false))),
@@ -221,6 +239,9 @@ object Tools {
                 "list_dir" -> listDir(ctx, a)
                 "open_file" -> openFile(ctx, a)
                 "storage_info" -> storageInfo()
+                "show_in_folder" -> showInFolder(ctx, a)
+                "open_screen" -> openScreen(ctx, a)
+                "open_app_info" -> openAppInfo(ctx, a)
                 "open_app" -> openApp(ctx, a)
                 "list_apps" -> listApps(ctx, a)
                 "open_settings" -> {
@@ -382,9 +403,7 @@ object Tools {
         return "Free ${size(st.availableBytes)} of ${size(st.totalBytes)}"
     }
 
-    private fun openApp(ctx: Context, a: JSONObject): String {
-        val q = a.getString("name").trim().lowercase()
-        if (q.isEmpty()) return "App name is empty"
+    private fun findApp(ctx: Context, q: String): ResolveInfo? {
         val pm = ctx.packageManager
         val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
         var best: ResolveInfo? = null
@@ -403,9 +422,56 @@ object Tools {
                 best = r
             }
         }
-        val r = best ?: return "App not found: $q"
+        return best
+    }
+
+    private fun openApp(ctx: Context, a: JSONObject): String {
+        val q = a.getString("name").trim().lowercase()
+        if (q.isEmpty()) return "App name is empty"
+        val r = findApp(ctx, q) ?: return "App not found: $q"
+        val pm = ctx.packageManager
         val intent = pm.getLaunchIntentForPackage(r.activityInfo.packageName) ?: return "Cannot launch this app"
         return if (launch(ctx, intent)) "Opened " + r.loadLabel(pm) else "Could not open the app"
+    }
+
+    private fun openAppInfo(ctx: Context, a: JSONObject): String {
+        val q = a.getString("name").trim().lowercase()
+        val r = findApp(ctx, q) ?: return "App not found: $q"
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + r.activityInfo.packageName))
+        return if (launch(ctx, i)) "Opened the info page of " + r.loadLabel(ctx.packageManager) else "Could not open the page"
+    }
+
+    // открывает проводник на нужной папке, чтобы пользователь увидел, где лежит файл
+    private fun showInFolder(ctx: Context, a: JSONObject): String {
+        val f = File(a.getString("path"))
+        val dir = if (f.isDirectory) f else (f.parentFile ?: return "Folder not found")
+        val root = Environment.getExternalStorageDirectory().absolutePath
+        if (!dir.absolutePath.startsWith(root)) return "The folder is outside the main storage"
+        return openFolderAt(ctx, dir.absolutePath.removePrefix(root).trim('/'), dir.absolutePath)
+    }
+
+    private fun openFolderAt(ctx: Context, rel: String, shown: String): String {
+        val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$rel")
+        val viewDir = Intent(Intent.ACTION_VIEW).setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+        if (launch(ctx, viewDir)) return "Opened the folder $shown in the file manager"
+        val browse = Intent("android.provider.action.BROWSE").setData(docUri)
+        if (launch(ctx, browse)) return "Opened the folder $shown in the file manager"
+        val files = ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.nbu.files")
+        if (files != null && launch(ctx, files)) return "Opened the Files app (open $shown there)"
+        return "Could not open a file manager. The folder is $shown"
+    }
+
+    private fun openScreen(ctx: Context, a: JSONObject): String {
+        val ok = when (a.optString("name")) {
+            "downloads" -> launch(ctx, Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            "gallery" -> launch(ctx, Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+            "files" -> return openFolderAt(ctx, "", "/")
+            "contacts" -> launch(ctx, Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI))
+            "calendar" -> launch(ctx, Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
+            "clock" -> launch(ctx, Intent(AlarmClock.ACTION_SHOW_ALARMS))
+            else -> false
+        }
+        return if (ok) "Opened" else "Could not open that screen"
     }
 
     private fun listApps(ctx: Context, a: JSONObject): String {

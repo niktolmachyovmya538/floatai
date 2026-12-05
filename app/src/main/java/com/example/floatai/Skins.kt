@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
 
@@ -382,4 +383,20 @@ fun cropToContent(b: Bitmap): Bitmap {
     val y1 = minOf(h - 1, maxY + 2)
     if (x1 - x0 + 1 >= w && y1 - y0 + 1 >= h) return b
     return Bitmap.createBitmap(b, x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+}
+
+// сохраняет нарисованного/вырезанного персонажа как новый скин и выбирает его
+fun addCustomSkin(ctx: Context, name: String, bmp: Bitmap, gender: String): Boolean {
+    return try {
+        val f = File(ctx.filesDir, "skin_${System.currentTimeMillis()}.png")
+        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val prefs = ctx.getSharedPreferences("s", Context.MODE_PRIVATE)
+        val arr = JSONArray(prefs.getString("custom", "[]"))
+        arr.put(JSONObject().put("name", name).put("file", f.absolutePath).put("gender", gender))
+        prefs.edit().putString("custom", arr.toString()).apply()
+        prefs.edit().putInt("skin", allSkins(ctx).size - 1).apply()
+        true
+    } catch (e: Exception) {
+        false
+    }
 }

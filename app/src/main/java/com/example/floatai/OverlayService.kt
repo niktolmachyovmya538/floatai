@@ -15,11 +15,15 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.util.DisplayMetrics
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -29,6 +33,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.BounceInterpolator
 import android.view.animation.Interpolator
@@ -69,6 +74,30 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var winAnim: ValueAnimator? = null
     private var floatAnim: ObjectAnimator? = null
     private var closing = false
+
+    // ----- «Шимэджи»: персонаж живёт своей жизнью -----
+    private enum class St { STAND, WALK, SIT, SLEEP, CLIMB, CEIL, FALL, DRAG }
+    private var st = St.STAND
+    private var surf = 0 // 0 пол, 1 левая стена, 2 потолок, 3 правая стена
+    private var dir = 1
+    private var posX = 0f
+    private var posY = 0f
+    private var vx = 0f
+    private var vy = 0f
+    private var timer = 0f
+    private var phase = 0f
+    private var sway = 0f
+    private var pokeAngle = 0f
+    private var bounceS = 1f
+    private var gapB = 0f
+    private var gapS = 0f
+    private var scrW = 0
+    private var scrH = 0
+    private var navB = 0
+    private var engineOn = false
+    private var lastTick = 0L
+    private var dragVx = 0f
+    private val engineStarter = Runnable { if (avatar.parent != null && !closing) startEngine() }
     private var lastErr = ""
 
     private val ui = Handler(Looper.getMainLooper())
@@ -127,6 +156,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        stopEngine()
         floatAnim?.cancel()
         winAnim?.cancel()
         try { wm.removeView(strip) } catch (e: Exception) {}
@@ -175,18 +205,30 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun buildChar() {
         val h = mm(prefs.getInt("chsz", 25))
         val pad = maxOf(dp(6), h / 5) // запас вокруг картинки, чтобы подпрыгивание и тряска не обрезались
-        val ratio = avatarBmp.width.toFloat() / avatarBmp.height
-        val w = (h * ratio).toInt().coerceIn(h / 2, h * 3)
-        charW = w + 2 * pad
-        charH = h + 2 * pad
+        val bw = avatarBmp.width.toFloat()
+        val bh = avatarBmp.height.toFloat()
+        val w0 = (h * (bw / bh)).toInt().coerceIn(h / 2, h * 3)
+        val a = maxOf(w0, h)
+        val side = a + 2 * pad // окно квадратное, чтобы персонаж мог поворачиваться на стенах
+        charW = side
+        charH = side
+        val sc = minOf(a / bw, a / bh)
+        gapB = pad + (a - bh * sc) / 2f
+        gapS = pad + (a - bw * sc) / 2f
 
         val iv = ImageView(this)
-        iv.setImageBitmap(avatarBmp)
+        if (maxOf(avatarBmp.width, avatarBmp.height) <= 256) {
+            val d = BitmapDrawable(resources, avatarBmp)
+            d.isFilterBitmap = false // пиксель-арт остаётся чётким
+            iv.setImageDrawable(d)
+        } else {
+            iv.setImageBitmap(avatarBmp)
+        }
         iv.scaleType = ImageView.ScaleType.FIT_CENTER
         iv.setPadding(pad, pad, pad, pad)
 
         charParams = WindowManager.LayoutParams(
-            charW, charH,
+            side, side,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -200,6 +242,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         var oy = 0
         var moved = false
         var longDone = false
+        var prevX = 0f
+        var prevY = 0f
+        var prevT = 0L
+        var mvx = 0f
+        var mvy = 0f
         val longRun = Runnable {
             if (!moved) {
                 longDone = true
@@ -214,8 +261,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     sy = e.rawY
                     ox = charParams.x
                     oy = charParams.y
+                    prevX = ox.toFloat()
+                    prevY = oy.toFloat()
+                    prevT = System.nanoTime()
+                    mvx = 0f
+                    mvy = 0f
                     moved = false
                     longDone = false
+                    if (engineOn) {
+                        st = St.DRAG
+                        surf = 0
+                        vx = 0f
+                        vy = 0f
+                    }
                     ui.postDelayed(longRun, 700)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -228,6 +286,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     if (moved) {
                         charParams.x = ox + dx.toInt()
                         charParams.y = oy + dy.toInt()
+                        posX = charParams.x.toFloat()
+                        posY = charParams.y.toFloat()
+                        val now = System.nanoTime()
+                        val dt = (now - prevT) / 1e9f
+                        if (dt > 0.001f) {
+                            mvx = mvx * 0.6f + ((posX - prevX) / dt) * 0.4f
+                            mvy = mvy * 0.6f + ((posY - prevY) / dt) * 0.4f
+                            dragVx = mvx
+                            prevX = posX
+                            prevY = posY
+                            prevT = now
+                        }
                         wm.updateViewLayout(iv, charParams)
                     }
                 }
@@ -238,7 +308,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     } else if (moved) {
                         lastX = charParams.x
                         lastY = charParams.y
+                        if (engineOn) {
+                            // бросок: скорость руки переходит в падение
+                            val stale = (System.nanoTime() - prevT) / 1e9f > 0.12f
+                            val lim = dp(2500).toFloat()
+                            vx = if (stale) 0f else mvx.coerceIn(-lim, lim)
+                            vy = if (stale) 0f else mvy.coerceIn(-lim, lim)
+                            if (vx != 0f) dir = if (vx > 0) 1 else -1
+                            st = St.FALL
+                        }
                     } else {
+                        if (engineOn) {
+                            st = St.FALL
+                            vx = 0f
+                            vy = 0f
+                        }
                         poke()
                         if (panel.parent != null) hideChat() else showChat()
                     }
@@ -316,15 +400,280 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun poke() {
-        val a = ObjectAnimator.ofFloat(avatar, "rotation", 0f, 8f, -8f, 5f, -5f, 0f)
+        val a = ValueAnimator.ofFloat(0f, 8f, -8f, 5f, -5f, 0f)
         a.duration = 450
+        a.addUpdateListener {
+            pokeAngle = it.animatedValue as Float
+            applyPose()
+        }
         a.start()
     }
 
     private fun bounce() {
-        avatar.animate().scaleX(1.1f).scaleY(1.1f).setDuration(120).withEndAction {
-            avatar.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
-        }.start()
+        val a = ValueAnimator.ofFloat(1f, 1.1f, 1f)
+        a.duration = 280
+        a.addUpdateListener {
+            bounceS = it.animatedValue as Float
+            applyPose()
+        }
+        a.start()
+    }
+
+    // поворот и отражение персонажа: на стенах и потолке он «стоит» на поверхности
+    private fun applyPose() {
+        val rot = when (surf) { 1 -> 90f; 2 -> 180f; 3 -> -90f; else -> 0f }
+        val face = when (surf) { 0 -> dir; 1 -> dir; else -> -dir }
+        avatar.rotation = rot + sway + pokeAngle
+        avatar.scaleX = face * bounceS
+        avatar.scaleY = bounceS
+    }
+
+    // ---------- Shimeji: движок поведения ----------
+
+    private fun updateScreen() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            scrW = b.width()
+            scrH = b.height()
+            navB = wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            scrW = dm.widthPixels
+            scrH = dm.heightPixels
+        }
+    }
+
+    private fun chatOpen() = panel.parent != null
+
+    // пол: низ экрана, а пока открыт чат — верхний край чата
+    private fun floorFor(cx: Float): Float {
+        val onChat = chatOpen() && cx >= scrW * 0.1f
+        return if (onChat) scrH - navB - dp(330) - charW + gapB + dp(10) else scrH - charW + gapB
+    }
+
+    private fun minX() = -gapS
+    private fun maxX() = scrW - charW + gapS
+    private fun minY() = -gapS
+
+    private fun startEngine() {
+        if (!prefs.getBoolean("shimeji", true)) return
+        updateScreen()
+        engineOn = true
+        posX = charParams.x.toFloat()
+        posY = charParams.y.toFloat()
+        vx = 0f
+        vy = 0f
+        surf = 0
+        st = St.FALL
+        dir = if (Math.random() < 0.5) 1 else -1
+        timer = 0f
+        lastTick = System.nanoTime()
+        ui.removeCallbacks(tick)
+        ui.postDelayed(tick, 33)
+    }
+
+    private fun stopEngine() {
+        ui.removeCallbacks(engineStarter)
+        ui.removeCallbacks(tick)
+        val was = engineOn
+        engineOn = false
+        surf = 0
+        dir = 1
+        sway = 0f
+        st = St.STAND
+        if (was && this::avatar.isInitialized) applyPose()
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!engineOn) return
+            val now = System.nanoTime()
+            val dt = ((now - lastTick) / 1e9f).coerceIn(0.001f, 0.1f)
+            lastTick = now
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null && pm.isInteractive && avatar.parent != null) {
+                step(dt)
+            }
+            ui.postDelayed(this, 33)
+        }
+    }
+
+    private fun rnd() = Math.random().toFloat()
+
+    private fun land() {
+        st = St.STAND
+        surf = 0
+        vx = 0f
+        vy = 0f
+        timer = 0.8f + rnd() * 1.5f
+        bounce()
+    }
+
+    private fun chooseNext() {
+        surf = 0
+        bounceS = 1f
+        if (chatOpen()) {
+            st = if (rnd() < 0.6f) St.STAND else St.SIT
+            timer = 2f + rnd() * 3f
+            return
+        }
+        val r = rnd()
+        when {
+            r < 0.50f -> { st = St.WALK; dir = if (rnd() < 0.5f) 1 else -1; timer = 2f + rnd() * 4f }
+            r < 0.62f -> { st = St.SIT; timer = 2f + rnd() * 3f }
+            r < 0.72f -> { st = St.SLEEP; timer = 4f + rnd() * 5f }
+            r < 0.84f -> { // прыжок
+                dir = if (rnd() < 0.5f) 1 else -1
+                vy = -dp(620).toFloat()
+                vx = dir * dp(170).toFloat()
+                st = St.FALL
+            }
+            else -> { st = St.STAND; timer = 1f + rnd() * 2f }
+        }
+    }
+
+    private fun step(dt: Float) {
+        val g = dp(1800).toFloat()
+        val speed = dp(46).toFloat()
+        val open = chatOpen()
+        timer -= dt
+        when (st) {
+            St.DRAG -> {
+                sway += ((dragVx * 0.012f).coerceIn(-25f, 25f) - sway) * 0.2f
+                applyPose()
+                return // позицию задаёт палец
+            }
+            St.FALL -> {
+                vy += g * dt
+                posX += vx * dt
+                posY += vy * dt
+                if (posX < minX()) { posX = minX(); vx = -vx * 0.6f }
+                if (posX > maxX()) { posX = maxX(); vx = -vx * 0.6f }
+                if (posY < -gapB) { posY = -gapB; vy = Math.abs(vy) * 0.3f }
+                val fl = floorFor(posX + charW / 2f)
+                if (posY >= fl) {
+                    posY = fl
+                    if (vy > dp(500)) {
+                        vy = -vy * 0.3f
+                        vx *= 0.7f
+                        bounce()
+                    } else {
+                        land()
+                    }
+                }
+                sway += ((vx * 0.01f).coerceIn(-20f, 20f) - sway) * 0.2f
+            }
+            St.STAND, St.SIT, St.SLEEP -> {
+                val fl = floorFor(posX + charW / 2f)
+                if (posY < fl - 3f) {
+                    st = St.FALL
+                    vy = 0f
+                } else {
+                    if (posY > fl + 3f) {
+                        posY = fl // чат появился на месте персонажа: он запрыгивает наверх
+                        bounce()
+                    } else {
+                        posY = fl
+                    }
+                    val target = when (st) { St.SIT -> 6f; St.SLEEP -> 18f; else -> 0f }
+                    sway += (target - sway) * 0.15f
+                    if (st == St.SLEEP) bounceS = 1f + 0.02f * Math.sin((phase * 0.6f).toDouble()).toFloat()
+                    phase += dt * 4f
+                    if (timer <= 0f) chooseNext()
+                }
+            }
+            St.WALK -> {
+                posX += dir * speed * dt
+                phase += dt * 9f
+                sway = Math.sin(phase.toDouble()).toFloat() * 5f
+                val fl = floorFor(posX + charW / 2f)
+                if (posY < fl - 3f) { st = St.FALL; vy = 0f } else posY = fl
+                if (open) {
+                    st = St.STAND
+                    timer = 1f
+                } else if (posX <= minX() || posX >= maxX()) {
+                    val left = posX <= minX()
+                    posX = if (left) minX() else maxX()
+                    if (rnd() < 0.5f) {
+                        surf = if (left) 1 else 3 // лезет вверх по стене
+                        st = St.CLIMB
+                        dir = -1
+                        posX = if (left) -gapB else scrW - charW + gapB
+                    } else {
+                        dir = -dir
+                    }
+                } else if (timer <= 0f) {
+                    chooseNext()
+                }
+            }
+            St.CLIMB -> {
+                val left = surf == 1
+                posX = if (left) -gapB else scrW - charW + gapB
+                posY += dir * speed * 0.8f * dt
+                phase += dt * 9f
+                sway = Math.sin(phase.toDouble()).toFloat() * 5f
+                if (open || rnd() < 0.05f * dt) {
+                    st = St.FALL
+                    surf = 0
+                    dir = if (left) 1 else -1
+                    vx = dir * dp(80).toFloat()
+                    vy = 0f
+                } else if (dir < 0 && posY <= minY()) {
+                    posY = minY()
+                    if (rnd() < 0.5f) {
+                        surf = 2 // переползает на потолок
+                        st = St.CEIL
+                        dir = if (left) 1 else -1
+                        posY = -gapB
+                    } else {
+                        st = St.FALL
+                        surf = 0
+                        dir = if (left) 1 else -1
+                        vx = dir * dp(80).toFloat()
+                        vy = 0f
+                    }
+                } else if (dir > 0 && posY >= floorFor(posX + charW / 2f)) {
+                    posY = floorFor(posX + charW / 2f)
+                    surf = 0
+                    st = St.WALK
+                    dir = if (left) 1 else -1
+                    timer = 2f + rnd() * 3f
+                }
+            }
+            St.CEIL -> {
+                posY = -gapB
+                posX += dir * speed * dt
+                phase += dt * 9f
+                sway = Math.sin(phase.toDouble()).toFloat() * 5f
+                if (open || rnd() < 0.06f * dt) {
+                    st = St.FALL
+                    surf = 0
+                    vx = dir * dp(60).toFloat()
+                    vy = 0f
+                } else if (posX <= minX() || posX >= maxX()) {
+                    val left = posX <= minX()
+                    posX = if (left) minX() else maxX()
+                    if (rnd() < 0.5f) {
+                        surf = if (left) 1 else 3 // спускается по стене
+                        st = St.CLIMB
+                        dir = 1
+                        posX = if (left) -gapB else scrW - charW + gapB
+                    } else {
+                        dir = -dir
+                    }
+                }
+            }
+        }
+        applyPose()
+        val nx = posX.toInt()
+        val ny = posY.toInt()
+        if (nx != charParams.x || ny != charParams.y) {
+            charParams.x = nx
+            charParams.y = ny
+            wm.updateViewLayout(avatar, charParams)
+        }
     }
 
     // ---------- прозрачный чат ----------
@@ -447,6 +796,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         startFloat()
         wm.addView(avatar, charParams)
         popChat(150)
+        ui.removeCallbacks(engineStarter)
+        ui.postDelayed(engineStarter, 1000)
         speak(tr("hello"), false)
     }
 
@@ -472,6 +823,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun closePanel() {
         if (closing || avatar.parent == null) return
         closing = true
+        stopEngine()
         tts?.stop()
         floatAnim?.cancel()
         winAnim?.cancel()

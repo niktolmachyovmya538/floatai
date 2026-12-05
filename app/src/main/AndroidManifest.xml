@@ -27,6 +27,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".EditorActivity" android:exported="false" android:screenOrientation="portrait" />
         <service android:name=".OverlayService" android:exported="false" />
         <provider
             android:name=".FileShareProvider"
